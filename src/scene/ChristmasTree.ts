@@ -333,6 +333,12 @@ export class ChristmasTree {
     this.charge = v;
   }
 
+  /** Shrink the presents around the base into the snow (0 = hidden). */
+  setGiftScale(k: number) {
+    this.gifts.visible = k > 0.01;
+    for (const g of this.gifts.children) g.scale.setScalar(Math.max(0.001, k));
+  }
+
   setVisible(v: boolean) {
     this.treeBody.visible = v;
     this.warmLight.visible = v;

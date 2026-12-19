@@ -13,6 +13,7 @@ import { ChristmasTypography } from './ChristmasTypography';
 import { CinematicCamera } from './CinematicCamera';
 import { Environment } from './Environment';
 import { ParticleExplosion } from './ParticleExplosion';
+import { FamilyScene } from './FamilyScene';
 import { SnowParticleSystem } from './SnowParticleSystem';
 import { makeEnvironmentMap } from './textures';
 
@@ -273,8 +274,66 @@ export class ChristmasScene {
   }
 
   /** Builds typography targets for the current screen shape and hands them to the particles. */
+  private familyReady = false;
+  private familyMesh: THREE.Mesh<THREE.BufferGeometry, THREE.MeshStandardMaterial> | null = null;
+  // portrait lighting that only exists while the family is on stage
+  private familyKey = new THREE.SpotLight(new THREE.Color('#ffe2b8'), 0, 40, 0.8, 1.0, 1.2);
+  private familyRim = new THREE.PointLight(new THREE.Color('#a9d9ff'), 0, 30, 1.5);
+
+  /** Soft snow-sculpture body under the sparkling flakes, so the figures read as solid 3D. */
+  private makeFamilyMesh(geo: THREE.BufferGeometry) {
+    const mat = new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      roughness: 0.85,
+      metalness: 0,
+      transparent: true,
+      opacity: 0,
+      envMap: this.envMap,
+      envMapIntensity: 0.6,
+      fog: false, // keep the costume colours rich against the misty village
+      polygonOffset: true, // keep flakes sitting on the surface visible
+      polygonOffsetFactor: 2,
+      polygonOffsetUnits: 2,
+    });
+    mat.onBeforeCompile = (sh) => {
+      // a little self-glow from the vertex colour so it reads at night
+      sh.fragmentShader = sh.fragmentShader.replace(
+        '#include <emissivemap_fragment>',
+        '#include <emissivemap_fragment>\n  totalEmissiveRadiance += vColor.rgb * 0.06;',
+      );
+    };
+    const m = new THREE.Mesh(geo, mat);
+    m.scale.setScalar(FamilyScene.SCALE);
+    m.position.z = FamilyScene.OFFSET_Z;
+    m.visible = false;
+    m.renderOrder = 5;
+    return m;
+  }
+
+  /** 0..1 opacity of the solid family sculpture. */
+  setFamilySolid(k: number) {
+    if (!this.familyMesh) return;
+    this.familyMesh.visible = k > 0.01;
+    this.familyMesh.material.opacity = k;
+    this.familyMesh.material.depthWrite = k > 0.5;
+    const c = FamilyScene.CENTER;
+    this.familyKey.position.set(c.x - 6, c.y + 7, c.z + 10);
+    this.familyKey.target.position.copy(c);
+    this.familyKey.intensity = 38 * k;
+    this.familyRim.position.set(c.x + 3, c.y + 3.5, c.z - 4);
+    this.familyRim.intensity = 30 * k;
+  }
+
   prepareTypography() {
     const aspect = this.cam.camera.aspect;
+    if (!this.familyReady) {
+      // the family portrait is static: build + sample it once
+      const fam = new FamilyScene();
+      this.particles.setFamily(fam.sample(this.particles.count));
+      this.familyMesh = this.makeFamilyMesh(fam.solidGeometry());
+      this.scene.add(this.familyMesh, this.familyKey, this.familyKey.target, this.familyRim);
+      this.familyReady = true;
+    }
     const targets = this.typography.prepare(aspect, this.particles.count);
     this.particles.setTargets(targets);
     this.cam.textWidth = targets.width;
@@ -294,6 +353,10 @@ export class ChristmasScene {
     this.gift.open(this.time);
     this.bloomBoost = 0.5;
     this.cam.impulse(0.35);
+  }
+
+  setFamily(p: number) {
+    this.particles.uniforms.uFamily.value = p;
   }
 
   setFormation(p: number) {

@@ -14,6 +14,7 @@ export type ExperienceState =
   | 'WAITING_FOR_OPEN_PALM'
   | 'EXPLODING'
   | 'WAITING_FOR_CLOCKWISE_ROTATION'
+  | 'FORMING_FAMILY'
   | 'FORMING_MESSAGE'
   | 'WAITING_FOR_UPWARD_SWIPE'
   | 'REVEALING_GIFT'
@@ -31,6 +32,7 @@ export type ExperienceEvent =
   | 'OPEN_PALM' //           stable open palm with 5 extended fingers (or release)
   | 'EXPLOSION_COMPLETE' //  explosion animation settled
   | 'CLOCKWISE_ROTATION' //  accumulated clockwise rotation passed threshold
+  | 'FAMILY_SHOWN' //        family portrait has been admired, move on to the greeting
   | 'FORMATION_COMPLETE' //  typography fully formed
   | 'SWIPE_UP' //            upward swipe detected
   | 'GIFT_REVEALED' //       gift reveal animation finished
@@ -46,7 +48,8 @@ const FLOW: Record<ExperienceState, Partial<Record<ExperienceEvent, ExperienceSt
   CHARGING: { CHARGE_COMPLETE: 'WAITING_FOR_OPEN_PALM', CHARGE_CANCELLED: 'READY' },
   WAITING_FOR_OPEN_PALM: { OPEN_PALM: 'EXPLODING' },
   EXPLODING: { EXPLOSION_COMPLETE: 'WAITING_FOR_CLOCKWISE_ROTATION' },
-  WAITING_FOR_CLOCKWISE_ROTATION: { CLOCKWISE_ROTATION: 'FORMING_MESSAGE' },
+  WAITING_FOR_CLOCKWISE_ROTATION: { CLOCKWISE_ROTATION: 'FORMING_FAMILY' },
+  FORMING_FAMILY: { FAMILY_SHOWN: 'FORMING_MESSAGE' },
   FORMING_MESSAGE: { FORMATION_COMPLETE: 'WAITING_FOR_UPWARD_SWIPE' },
   WAITING_FOR_UPWARD_SWIPE: { SWIPE_UP: 'REVEALING_GIFT' },
   REVEALING_GIFT: { GIFT_REVEALED: 'WAITING_FOR_GIFT_OPEN' },
@@ -118,6 +121,7 @@ export const STATE_ORDER: ExperienceState[] = [
   'WAITING_FOR_OPEN_PALM',
   'EXPLODING',
   'WAITING_FOR_CLOCKWISE_ROTATION',
+  'FORMING_FAMILY',
   'FORMING_MESSAGE',
   'WAITING_FOR_UPWARD_SWIPE',
   'REVEALING_GIFT',

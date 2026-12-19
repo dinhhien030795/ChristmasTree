@@ -40,6 +40,9 @@ const CHARGE_SECONDS = 2.8;
 const DISCHARGE_SECONDS = 1.6;
 const EXPLOSION_SECONDS = 4.2;
 const FORMATION_SECONDS = 6.0;
+const smooth01 = (x: number) => { const t = clamp(x); return t * t * (3 - 2 * t); };
+const FAMILY_FORM_SECONDS = 4.0; // snow spirals into the family portrait
+const FAMILY_HOLD_SECONDS = 6.0; // time to admire it before it becomes the greeting
 const TEXT_LIFT = 11;
 
 /**
@@ -60,6 +63,8 @@ export class Experience {
 
   private charge = 0;
   private formation = 0;
+  private family = 0;
+  private giftHide = 0;
   private stageTime = 0;
   private toastTimer = 0;
   private disposers: (() => void)[] = [];
@@ -215,9 +220,12 @@ export class Experience {
         this.pointer.resetRotation();
         this.scene.prepareTypography(); // match the current screen shape
         break;
-      case 'FORMING_MESSAGE':
+      case 'FORMING_FAMILY':
         this.audio.formationChime();
         this.toast('Clockwise rotation — gathering the snow');
+        break;
+      case 'FORMING_MESSAGE':
+        this.audio.sparkle(6);
         break;
       case 'WAITING_FOR_UPWARD_SWIPE':
         this.recognizer.resetSwipe();
@@ -246,6 +254,7 @@ export class Experience {
   private resetStory() {
     this.charge = 0;
     this.formation = 0;
+    this.family = 0;
     this.live.charge = 0;
     this.live.rotation = 0;
     this.live.formation = 0;
@@ -324,9 +333,26 @@ export class Experience {
     if (this.fsm.state === 'WAITING_FOR_CLOCKWISE_ROTATION') {
       this.live.rotation = rot;
       const pre = rot * 0.1;
-      this.formation += (pre - this.formation) * Math.min(1, dt * 3);
-      this.scene.setFormation(this.formation);
+      this.family += (pre - this.family) * Math.min(1, dt * 3);
+      this.scene.setFamily(this.family);
     }
+
+    // presents around the tree sink into the snow while the family portrait is up
+    const hideGifts = this.fsm.state === 'FORMING_FAMILY' ? 1 : 0;
+    if (Math.abs(hideGifts - this.giftHide) > 0.001) {
+      this.giftHide += (hideGifts - this.giftHide) * Math.min(1, dt * 1.8);
+      this.scene.tree.setGiftScale(1 - this.giftHide);
+    }
+
+    // ---- family portrait made of snow ----
+    if (this.fsm.state === 'FORMING_FAMILY') {
+      this.family = clamp(this.family + dt / FAMILY_FORM_SECONDS);
+      this.scene.setFamily(this.family);
+      if (this.family >= 1 && this.stageTime > FAMILY_FORM_SECONDS * 0.5 + FAMILY_HOLD_SECONDS) this.fsm.dispatch('FAMILY_SHOWN');
+    }
+    // the solid sculpture condenses as the last flakes land, and melts as the greeting forms
+    const famSolid = this.fsm.state === 'FORMING_FAMILY' ? smooth01((this.family - 0.75) / 0.25) * 0.9 : this.fsm.state === 'FORMING_MESSAGE' ? 0.9 * (1 - smooth01(this.formation / 0.25)) : 0;
+    this.scene.setFamilySolid(famSolid);
 
     // ---- typography formation ----
     if (this.fsm.state === 'FORMING_MESSAGE') {
@@ -335,7 +361,7 @@ export class Experience {
       if (this.formation >= 1 && this.stageTime > 0.5) this.fsm.dispatch('FORMATION_COMPLETE');
     }
     // dim falling snow while the greeting is on screen so the letters stay readable
-    const textStage = this.fsm.state === 'FORMING_MESSAGE' || this.fsm.state === 'WAITING_FOR_UPWARD_SWIPE';
+    const textStage = this.fsm.state === 'FORMING_FAMILY' || this.fsm.state === 'FORMING_MESSAGE' || this.fsm.state === 'WAITING_FOR_UPWARD_SWIPE';
     this.snowLevel += ((textStage ? 0.4 : 1) - this.snowLevel) * Math.min(1, dt * 1.5);
     this.scene.snow.setIntensity(this.snowLevel);
     this.live.formation = this.formation;

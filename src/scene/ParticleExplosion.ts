@@ -5,6 +5,7 @@ import { NOISE_GLSL, SPRITE_FRAG } from './shaders/common';
 import { sampleTreePoints, TREE } from './ChristmasTree';
 import { sharedGlow } from './textures';
 import type { TypographyTargets } from './ChristmasTypography';
+import type { FamilyTargets } from './FamilyScene';
 
 /**
  * ParticleExplosion — the "magic" particle system that carries the story:
@@ -19,6 +20,8 @@ export class ParticleExplosion {
   readonly group = new THREE.Group();
   readonly points: THREE.Points<THREE.BufferGeometry, THREE.ShaderMaterial>;
   private targetAttr: THREE.BufferAttribute;
+  private familyAttr: THREE.BufferAttribute;
+  private familyColAttr: THREE.BufferAttribute;
   private flash: THREE.Sprite;
   private ring: THREE.Mesh<THREE.RingGeometry, THREE.MeshBasicMaterial>;
   readonly count: number;
@@ -79,6 +82,11 @@ export class ParticleExplosion {
     geo.setAttribute('aColor', new THREE.BufferAttribute(col, 3));
     this.targetAttr = new THREE.BufferAttribute(tgt, 4);
     geo.setAttribute('aTarget', this.targetAttr);
+    // family portrait targets (filled by setFamily; zero until then)
+    this.familyAttr = new THREE.BufferAttribute(new Float32Array(count * 3), 3);
+    this.familyColAttr = new THREE.BufferAttribute(new Float32Array(count * 3), 3);
+    geo.setAttribute('aFamily', this.familyAttr);
+    geo.setAttribute('aFamCol', this.familyColAttr);
     geo.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 5, 0), 60);
 
     const density = clamp(22000 / count, 0.08, 0.6);
@@ -91,6 +99,8 @@ export class ParticleExplosion {
         uCharge: { value: 0 },
         uExplode: { value: -1 },
         uForm: { value: 0 },
+        uFamily: { value: 0 },
+        uFamDensity: { value: clamp(60000 / count, 0.45, 1) },
         uLift: { value: 0 },
         uFade: { value: 1 },
         uPixelRatio: { value: 1 },
@@ -103,6 +113,9 @@ export class ParticleExplosion {
         attribute vec4 aRand;
         attribute vec3 aColor;
         attribute vec4 aTarget;
+        attribute vec3 aFamily;
+        attribute vec3 aFamCol;
+        uniform float uFamily, uFamDensity;
         uniform float uTime, uCharge, uExplode, uForm, uLift, uFade, uPixelRatio, uSize, uDensity;
         uniform vec3 uCenter;
         varying vec3 vColor;
@@ -148,6 +161,23 @@ export class ParticleExplosion {
             col = mix(col, vec3(1.0, 0.86, 0.6), flash * 0.7);
             alpha = 0.6;
 
+            // ---- snow gathers into the family portrait ----
+            if (uFamily > 0.0) {
+              float fd = aRand.z * 0.5;
+              float ff = clamp((uFamily - fd) / 0.5, 0.0, 1.0);
+              float sf = ff * ff * ff * (ff * (ff * 6.0 - 15.0) + 10.0);
+              vec3 dl = pExpl - aFamily;
+              // a snow vortex: spiral in around the vertical axis
+              float sw = (1.0 - sf) * (3.0 + aRand.w * 2.0);
+              dl.xz = rot2(dl.xz, sw * sf * 1.6);
+              vec3 pf = aFamily + dl * (1.0 - sf);
+              pf += vec3(sin(uTime * 1.3 + aRand.y * 60.0), cos(uTime * 1.1 + aRand.x * 50.0), sin(uTime * 0.9 + aRand.w * 40.0)) * 0.012 * sf;
+              pExpl = pf;
+              col = mix(col, aFamCol, sf);
+              alpha = mix(alpha, uFamDensity, sf);
+              bright = mix(bright, 0.85 + 0.25 * (0.5 + 0.5 * sin(uTime * 2.4 + aRand.y * 70.0)) * step(0.9, aRand.w), sf);
+              size = mix(size, size * 0.55, sf);
+            }
             // ---- formation into the typography ----
             p = pExpl;
             if (uForm > 0.0) {
@@ -227,8 +257,18 @@ export class ParticleExplosion {
     this.targetAttr.needsUpdate = true;
   }
 
+  setFamily(t: FamilyTargets) {
+    const a = this.familyAttr.array as Float32Array;
+    const c = this.familyColAttr.array as Float32Array;
+    a.set(t.positions.subarray(0, a.length));
+    c.set(t.colors.subarray(0, c.length));
+    this.familyAttr.needsUpdate = true;
+    this.familyColAttr.needsUpdate = true;
+  }
+
   reset() {
     const u = this.uniforms;
+    u.uFamily.value = 0;
     u.uExplode.value = -1;
     u.uForm.value = 0;
     u.uLift.value = 0;

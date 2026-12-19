@@ -4,13 +4,13 @@ import { ExperienceStateManager } from '../core/ExperienceStateManager';
 describe('ExperienceStateManager', () => {
   it('walks the full happy path in order', () => {
     const m = new ExperienceStateManager();
-    const seq = ['START', 'CAMERA_READY', 'FIST_DETECTED', 'CHARGE_COMPLETE', 'OPEN_PALM', 'EXPLOSION_COMPLETE', 'CLOCKWISE_ROTATION', 'FORMATION_COMPLETE', 'SWIPE_UP', 'GIFT_REVEALED', 'OPEN_GIFT', 'GIFT_OPENED'] as const;
+    const seq = ['START', 'CAMERA_READY', 'FIST_DETECTED', 'CHARGE_COMPLETE', 'OPEN_PALM', 'EXPLOSION_COMPLETE', 'CLOCKWISE_ROTATION', 'FAMILY_SHOWN', 'FORMATION_COMPLETE', 'SWIPE_UP', 'GIFT_REVEALED', 'OPEN_GIFT', 'GIFT_OPENED'] as const;
     const states: string[] = [];
     m.onTransition((to) => states.push(to));
     for (const e of seq) expect(m.dispatch(e)).toBe(true);
     expect(states).toEqual([
       'CAMERA_INITIALIZING', 'READY', 'CHARGING', 'WAITING_FOR_OPEN_PALM', 'EXPLODING',
-      'WAITING_FOR_CLOCKWISE_ROTATION', 'FORMING_MESSAGE', 'WAITING_FOR_UPWARD_SWIPE', 'REVEALING_GIFT', 'WAITING_FOR_GIFT_OPEN', 'OPENING_GIFT', 'COMPLETED',
+      'WAITING_FOR_CLOCKWISE_ROTATION', 'FORMING_FAMILY', 'FORMING_MESSAGE', 'WAITING_FOR_UPWARD_SWIPE', 'REVEALING_GIFT', 'WAITING_FOR_GIFT_OPEN', 'OPENING_GIFT', 'COMPLETED',
     ]);
   });
 

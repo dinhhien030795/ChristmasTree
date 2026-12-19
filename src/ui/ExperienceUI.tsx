@@ -27,6 +27,8 @@ function instructionFor(phase: ExperienceState, pointer: boolean, giftStep: 'clo
       return { icon: 'palm', text: pointer ? 'LET GO TO RELEASE THE MAGIC' : 'OPEN YOUR HAND TO RELEASE THE MAGIC', emphasis: true };
     case 'WAITING_FOR_CLOCKWISE_ROTATION':
       return { icon: 'rotate', text: pointer ? 'Draw a clockwise circle to gather the snow' : 'Rotate your open hand clockwise' };
+    case 'FORMING_FAMILY':
+      return { text: 'The snow gathers into the people we love…' };
     case 'WAITING_FOR_UPWARD_SWIPE':
       return { icon: 'up', text: pointer ? 'Swipe up to reveal your gift' : 'Swipe your hand upward' };
     case 'WAITING_FOR_GIFT_OPEN':

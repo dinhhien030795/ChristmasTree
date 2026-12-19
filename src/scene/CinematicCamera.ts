@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { FamilyScene } from './FamilyScene';
 import type { ExperienceState } from '../core/ExperienceStateManager';
 import { damp } from '../core/math';
 import { TEXT_CENTER_Y } from './ChristmasTypography';
@@ -27,6 +28,7 @@ export class CinematicCamera {
   private parallax = new THREE.Vector2();
   private parallaxTarget = new THREE.Vector2();
   private orbitAngle = 0;
+  private familyArc = 0;
   private state: ExperienceState = 'IDLE';
   private charge = 0;
   textWidth = 13;
@@ -88,6 +90,13 @@ export class CinematicCamera {
         return { pos: new THREE.Vector3(0, 5, treeFit + 5), target: new THREE.Vector3(0, 5.5, 0), fov: portrait ? 58 : 50, lambda: 1.6 };
       case 'WAITING_FOR_CLOCKWISE_ROTATION':
         return { pos: new THREE.Vector3(0, 5.2, treeFit + 2), target: new THREE.Vector3(0, 5.5, 0), fov: portrait ? 56 : 48, lambda: 0.5 };
+      case 'FORMING_FAMILY': {
+        // eye-level portrait of the family tableau
+        const fov = portrait ? 50 : 38;
+        const d = this.fitDistance(FamilyScene.WIDTH * (portrait ? 0.42 : 1.0), FamilyScene.HEIGHT + 2.5, fov);
+        const c = FamilyScene.CENTER;
+        return { pos: new THREE.Vector3(c.x, c.y + 1.4, c.z + d), target: new THREE.Vector3(portrait ? 0 : c.x, c.y, c.z), fov, lambda: 0.55 };
+      }
       case 'FORMING_MESSAGE':
       case 'WAITING_FOR_UPWARD_SWIPE': {
         const fov = portrait ? 50 : 42;
@@ -135,6 +144,12 @@ export class CinematicCamera {
       goalPos.x += Math.sin(time * 0.12) * 1.2;
       goalPos.y += Math.sin(time * 0.17) * 0.4;
     }
+    if (this.state === 'FORMING_FAMILY' && !this.reducedMotion) {
+      // slow arc around the portrait
+      this.familyArc += dt * 0.16;
+      goalPos.x += Math.sin(this.familyArc) * 3.2;
+      goalPos.z -= (1 - Math.cos(this.familyArc)) * 1.2;
+    } else this.familyArc = 0;
     if (this.state === 'WAITING_FOR_GIFT_OPEN') goalPos.z -= 0.9 + this.charge * 0.8; // push in, more while the fist is closed
 
     // parallax from hand / pointer
