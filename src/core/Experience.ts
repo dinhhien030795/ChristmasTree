@@ -3,7 +3,7 @@ import { ChristmasScene } from '../scene/ChristmasScene';
 import { GestureRecognizer, type GestureEvent } from '../tracking/GestureRecognizer';
 import { CameraError, HandTrackingManager, type HandFrame } from '../tracking/HandTrackingManager';
 import { PointerGestureInput } from '../tracking/PointerGestureInput';
-import { ExperienceStateManager, type ExperienceState } from './ExperienceStateManager';
+import { ExperienceStateManager, stateIndex, type ExperienceState } from './ExperienceStateManager';
 import { clamp, easeInOutCubic } from './math';
 import { detectQuality, type QualitySettings } from './quality';
 import { Store } from './store';
@@ -20,6 +20,7 @@ export interface UIState {
   handPresent: boolean;
   gesture: string; // human label of the currently recognized gesture
   recognized: string | null; // short-lived "recognized!" toast
+  giftStep: 'close' | 'open'; // unwrap gesture: close the hand, then open it
   muted: boolean;
   previewOn: boolean;
   quality: string;
@@ -67,6 +68,8 @@ export class Experience {
   lastPointerUse = 0;
   private lastTick = 0;
   private snowLevel = 1;
+  private giftArmed = false;
+  private giftTension = 0;
 
   constructor(container: HTMLElement) {
     this.quality = detectQuality();
@@ -83,6 +86,7 @@ export class Experience {
       handPresent: false,
       gesture: '',
       recognized: null,
+      giftStep: 'close',
       muted,
       previewOn: false,
       quality: this.quality.tier,
@@ -222,6 +226,17 @@ export class Experience {
         this.toast('Swipe up — your gift is arriving');
         this.audio.giftReveal();
         break;
+      case 'WAITING_FOR_GIFT_OPEN':
+        this.giftArmed = false;
+        this.ui.set({ giftStep: 'close' });
+        break;
+      case 'OPENING_GIFT':
+        this.giftTension = 0;
+        this.scene.gift.setTension(0);
+        this.scene.openGift();
+        this.audio.giftOpen();
+        this.toast('Unwrapping your gift!');
+        break;
       case 'COMPLETED':
         this.audio.sparkle(8);
         break;
@@ -253,6 +268,7 @@ export class Experience {
     switch (e) {
       case 'openPalm':
         if (s === 'WAITING_FOR_OPEN_PALM') this.fsm.dispatch('OPEN_PALM');
+        else if (s === 'WAITING_FOR_GIFT_OPEN' && this.giftArmed) this.fsm.dispatch('OPEN_GIFT');
         break;
       case 'clockwise':
         if (s === 'WAITING_FOR_CLOCKWISE_ROTATION' && this.fsm.timeInState > 400) this.fsm.dispatch('CLOCKWISE_ROTATION');
@@ -326,8 +342,8 @@ export class Experience {
     this.live.swipe = snap.swipeProgress;
 
     // ---- gift reveal ----
-    if (this.fsm.state === 'REVEALING_GIFT' || this.fsm.state === 'COMPLETED') {
-      const t = this.fsm.state === 'COMPLETED' ? 99 : this.stageTime;
+    if (stateIndex(this.fsm.state) >= stateIndex('REVEALING_GIFT')) {
+      const t = this.fsm.state === 'REVEALING_GIFT' ? this.stageTime : 99;
       const lift = easeInOutCubic(t / 2.6) * TEXT_LIFT;
       this.scene.setTextLift(lift, 1 - clamp((t - 1.2) / 1.6));
       if (this.fsm.state === 'REVEALING_GIFT') {
@@ -335,6 +351,19 @@ export class Experience {
         if (this.scene.gift.progress(this.scene.time) >= 1) this.fsm.dispatch('GIFT_REVEALED');
       }
     }
+
+    // ---- unwrap: close the hand (arms it), then open it ----
+    if (this.fsm.state === 'WAITING_FOR_GIFT_OPEN') {
+      if (fistHeld && this.fsm.timeInState > 400 && !this.giftArmed) {
+        this.giftArmed = true;
+        this.ui.set({ giftStep: 'open' });
+        this.audio.sparkle(3);
+      }
+      this.giftTension += ((fistHeld ? 1 : 0) - this.giftTension) * Math.min(1, dt * 4);
+      this.scene.gift.setTension(this.giftTension);
+      this.scene.cam.setCharge(this.giftTension);
+    }
+    if (this.fsm.state === 'OPENING_GIFT' && this.scene.gift.openProgress(this.scene.time) >= 1) this.fsm.dispatch('GIFT_OPENED');
 
     // ---- gesture label for UI feedback (throttled) ----
     if (now - this.lastGestureLabelAt > 120) {

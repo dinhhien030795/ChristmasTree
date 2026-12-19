@@ -152,6 +152,45 @@ export class ChristmasTypography {
     return geo;
   }
 
+  /**
+   * Gold-lit 3D greeting that rises out of the gift. Lines are centred and share
+   * one font size. Returns null if the script font couldn't be loaded.
+   */
+  createGreeting(aspect: number, envMap: THREE.Texture | null): THREE.Mesh | null {
+    const font = this.font;
+    if (!font) return null;
+    const lines = ['Merry Christmas', '& Happy New Year'];
+    const maxWidth = aspect < 1.05 ? 4.6 : 6.4;
+    const maxAdv = Math.max(...lines.map((l) => font.getAdvanceWidth(l, 1, { kerning: true })));
+    const size = maxWidth / maxAdv;
+    const gap = size * 1.05;
+    const shapes: THREE.Shape[] = [];
+    lines.forEach((line, i) => {
+      const w = font.getAdvanceWidth(line, size, { kerning: true });
+      const path = font.getPath(line, 0, 0, size, { kerning: true });
+      shapes.push(...commandsToShapes(path.commands, -w / 2, (lines.length - 1 - i) * gap));
+    });
+    const geo = new THREE.ExtrudeGeometry(shapes, {
+      depth: 0.14,
+      curveSegments: this.q.tier === 'low' ? 4 : 7,
+      bevelEnabled: true,
+      bevelThickness: 0.03,
+      bevelSize: 0.01,
+      bevelSegments: 2,
+    });
+    geo.center();
+    const mat = new THREE.MeshStandardMaterial({
+      color: PALETTE.warmWhite,
+      emissive: PALETTE.gold,
+      emissiveIntensity: 0.75,
+      metalness: 0.2,
+      roughness: 0.35,
+      envMap,
+      envMapIntensity: 1.0,
+    });
+    return new THREE.Mesh(geo, mat);
+  }
+
   private sample(n: number): TypographyTargets {
     const positions = new Float32Array(n * 3);
     const kinds = new Float32Array(n);

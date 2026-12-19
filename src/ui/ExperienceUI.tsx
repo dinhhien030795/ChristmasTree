@@ -15,7 +15,7 @@ const STEPS: { icon: 'fist' | 'palm' | 'rotate' | 'up'; label: string }[] = [
   { icon: 'up', label: 'Reveal' },
 ];
 
-function instructionFor(phase: ExperienceState, pointer: boolean): { icon?: 'fist' | 'palm' | 'rotate' | 'up'; text: string; emphasis?: boolean } | null {
+function instructionFor(phase: ExperienceState, pointer: boolean, giftStep: 'close' | 'open' = 'close'): { icon?: 'fist' | 'palm' | 'rotate' | 'up'; text: string; emphasis?: boolean } | null {
   switch (phase) {
     case 'CAMERA_INITIALIZING':
       return { text: 'Waking up the camera…' };
@@ -29,6 +29,11 @@ function instructionFor(phase: ExperienceState, pointer: boolean): { icon?: 'fis
       return { icon: 'rotate', text: pointer ? 'Draw a clockwise circle to gather the snow' : 'Rotate your open hand clockwise' };
     case 'WAITING_FOR_UPWARD_SWIPE':
       return { icon: 'up', text: pointer ? 'Swipe up to reveal your gift' : 'Swipe your hand upward' };
+    case 'WAITING_FOR_GIFT_OPEN':
+      if (pointer) return { icon: 'palm', text: 'Tap to unwrap your gift' };
+      return giftStep === 'close'
+        ? { icon: 'fist', text: 'Close your hand around the gift…' }
+        : { icon: 'palm', text: 'NOW OPEN YOUR HAND TO UNWRAP IT', emphasis: true };
     default:
       return null;
   }
@@ -38,7 +43,7 @@ export function ExperienceUI({ exp }: { exp: Experience }) {
   const ui = useUI(exp);
   const pointerMode = ui.inputMode === 'pointer';
   const inStory = ui.phase !== 'IDLE';
-  const instr = instructionFor(ui.phase, pointerMode);
+  const instr = instructionFor(ui.phase, pointerMode, ui.giftStep);
 
   return (
     <div className="ui-layer">
@@ -70,7 +75,7 @@ export function ExperienceUI({ exp }: { exp: Experience }) {
 
           <footer className="hud-bottom">
             {instr && (
-              <div className={`instruction ${instr.emphasis ? 'emphasis' : ''}`} key={ui.phase + ui.inputMode} aria-live="polite">
+              <div className={`instruction ${instr.emphasis ? 'emphasis' : ''}`} key={ui.phase + ui.inputMode + ui.giftStep} aria-live="polite">
                 {instr.icon && (
                   <span className="instruction-icon">
                     <Icon name={instr.icon} />
@@ -81,7 +86,7 @@ export function ExperienceUI({ exp }: { exp: Experience }) {
             )}
             {(ui.phase === 'CHARGING' || ui.phase === 'WAITING_FOR_OPEN_PALM') && <ChargeBar exp={exp} />}
             {ui.phase === 'WAITING_FOR_CLOCKWISE_ROTATION' && <RotationRing exp={exp} />}
-            {ui.gesture && ui.phase !== 'COMPLETED' && ui.phase !== 'REVEALING_GIFT' && <div className="gesture-chip">{ui.gesture}</div>}
+            {ui.gesture && ui.phase !== 'COMPLETED' && ui.phase !== 'REVEALING_GIFT' && ui.phase !== 'OPENING_GIFT' && <div className="gesture-chip">{ui.gesture}</div>}
           </footer>
 
           {ui.previewOn && ui.cameraStatus === 'live' && <CameraPreview exp={exp} />}
@@ -222,7 +227,7 @@ function FinalMessage({ exp }: { exp: Experience }) {
   }, []);
   return (
     <div className={`final ${show ? 'show' : ''}`}>
-      <h2 className="final-title">Merry Christmas &amp; Happy New Year</h2>
+      <h2 className="sr-only">Merry Christmas &amp; Happy New Year</h2>
       <p className="final-sub">May your world be filled with magic and happiness.</p>
       <div className="final-actions">
         <button className="ghost-btn" onClick={() => exp.restart()}>

@@ -17,6 +17,8 @@ export type ExperienceState =
   | 'FORMING_MESSAGE'
   | 'WAITING_FOR_UPWARD_SWIPE'
   | 'REVEALING_GIFT'
+  | 'WAITING_FOR_GIFT_OPEN'
+  | 'OPENING_GIFT'
   | 'COMPLETED';
 
 export type ExperienceEvent =
@@ -32,6 +34,8 @@ export type ExperienceEvent =
   | 'FORMATION_COMPLETE' //  typography fully formed
   | 'SWIPE_UP' //            upward swipe detected
   | 'GIFT_REVEALED' //       gift reveal animation finished
+  | 'OPEN_GIFT' //           fist closed, then hand opened again (or tap)
+  | 'GIFT_OPENED' //         unwrap animation finished
   | 'RESTART' //             replay from the tree (camera stays on)
   | 'EXIT'; //               back to the intro screen, camera released
 
@@ -45,7 +49,9 @@ const FLOW: Record<ExperienceState, Partial<Record<ExperienceEvent, ExperienceSt
   WAITING_FOR_CLOCKWISE_ROTATION: { CLOCKWISE_ROTATION: 'FORMING_MESSAGE' },
   FORMING_MESSAGE: { FORMATION_COMPLETE: 'WAITING_FOR_UPWARD_SWIPE' },
   WAITING_FOR_UPWARD_SWIPE: { SWIPE_UP: 'REVEALING_GIFT' },
-  REVEALING_GIFT: { GIFT_REVEALED: 'COMPLETED' },
+  REVEALING_GIFT: { GIFT_REVEALED: 'WAITING_FOR_GIFT_OPEN' },
+  WAITING_FOR_GIFT_OPEN: { OPEN_GIFT: 'OPENING_GIFT' },
+  OPENING_GIFT: { GIFT_OPENED: 'COMPLETED' },
   COMPLETED: {},
 };
 
@@ -115,6 +121,8 @@ export const STATE_ORDER: ExperienceState[] = [
   'FORMING_MESSAGE',
   'WAITING_FOR_UPWARD_SWIPE',
   'REVEALING_GIFT',
+  'WAITING_FOR_GIFT_OPEN',
+  'OPENING_GIFT',
   'COMPLETED',
 ];
 

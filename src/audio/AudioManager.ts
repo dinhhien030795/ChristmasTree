@@ -360,6 +360,44 @@ export class AudioManager {
     setTimeout(() => this.sparkle(9), 3200);
   }
 
+  giftOpen() {
+    const ctx = this.ctx;
+    if (!ctx) return;
+    const t = ctx.currentTime;
+    // paper rustle: a few short filtered noise bursts
+    for (let i = 0; i < 5; i++) {
+      const src = ctx.createBufferSource();
+      src.buffer = this.noise;
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.value = 2200 + Math.random() * 1800;
+      bp.Q.value = 1.2;
+      const g = ctx.createGain();
+      const st = t + i * 0.09;
+      g.gain.setValueAtTime(0.0001, st);
+      g.gain.exponentialRampToValueAtTime(0.08, st + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.0001, st + 0.12);
+      src.connect(bp).connect(g).connect(this.sfx);
+      src.start(st, Math.random() * 2);
+      src.stop(st + 0.15);
+    }
+    // soft pop as the lid comes off
+    const o = ctx.createOscillator();
+    o.frequency.setValueAtTime(320, t + 0.55);
+    o.frequency.exponentialRampToValueAtTime(90, t + 0.75);
+    const og = ctx.createGain();
+    og.gain.setValueAtTime(0.0001, t + 0.55);
+    og.gain.exponentialRampToValueAtTime(0.25, t + 0.57);
+    og.gain.exponentialRampToValueAtTime(0.0001, t + 0.85);
+    o.connect(og).connect(this.sfx);
+    o.start(t + 0.55);
+    o.stop(t + 0.9);
+    // joyful rising bells
+    ['G5', 'C6', 'E6', 'G6', 'C7', 'E7'].forEach((n, i) => this.bell(NOTE[n], t + 0.6 + i * 0.12, 0.06, 2.6, this.sfx, true));
+    this.pad([NOTE.C3, NOTE.G3, NOTE.E4], t + 0.6, 4);
+    setTimeout(() => this.sparkle(10), 1400);
+  }
+
   dispose() {
     clearInterval(this.musicTimer);
     document.removeEventListener('visibilitychange', this.onVisibility);

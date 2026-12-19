@@ -72,6 +72,8 @@ export class ChristmasScene {
   private bloomBoost = 0;
   time = 0;
   fps = 60;
+  private envMap: THREE.Texture;
+  private greetingKey = '';
 
   constructor(
     private container: HTMLElement,
@@ -102,6 +104,7 @@ export class ChristmasScene {
     this.scene.background = new THREE.Color('#071329');
 
     const envMap = makeEnvironmentMap(this.renderer);
+    this.envMap = envMap;
     const aspect = container.clientWidth / Math.max(1, container.clientHeight);
     this.cam = new CinematicCamera(aspect, q.reducedMotion);
     this.env = new Environment(q);
@@ -277,6 +280,20 @@ export class ChristmasScene {
     this.cam.textWidth = targets.width;
     this.cam.textHeight = targets.height;
     this.cam.refit();
+    const key = aspect < 1.05 ? 'portrait' : 'landscape';
+    if (key !== this.greetingKey) {
+      const g = this.typography.createGreeting(aspect, this.envMap);
+      if (g) {
+        this.gift.setGreeting(g);
+        this.greetingKey = key;
+      }
+    }
+  }
+
+  openGift() {
+    this.gift.open(this.time);
+    this.bloomBoost = 0.5;
+    this.cam.impulse(0.35);
   }
 
   setFormation(p: number) {

@@ -95,8 +95,15 @@ export class CinematicCamera {
         // low angle so the letters sit against the dark sky instead of lit windows
         return { pos: new THREE.Vector3(0, TEXT_CENTER_Y - 2.2, d), target: new THREE.Vector3(0, TEXT_CENTER_Y + 0.4, 0), fov, lambda: 0.7 };
       }
-      case 'REVEALING_GIFT':
+      case 'OPENING_GIFT':
       case 'COMPLETED': {
+        // pull back so the presents and the greeting above the box are in frame
+        const fov = portrait ? 56 : 44;
+        const d = portrait ? Math.max(13, this.fitDistance(7.5, 9.5, fov)) : 12.5;
+        return { pos: new THREE.Vector3(0, 3.0, d), target: new THREE.Vector3(0, 3.2, 0), fov, lambda: 0.9 };
+      }
+      case 'REVEALING_GIFT':
+      case 'WAITING_FOR_GIFT_OPEN': {
         const fov = portrait ? 52 : 40;
         const d = portrait ? Math.max(9.5, this.fitDistance(5.5, 7, fov)) : 9.2;
         return { pos: new THREE.Vector3(0, 2.6, d), target: new THREE.Vector3(0, portrait ? 0.7 : 0.8, 0), fov, lambda: 0.6 };
@@ -128,7 +135,7 @@ export class CinematicCamera {
       goalPos.x += Math.sin(time * 0.12) * 1.2;
       goalPos.y += Math.sin(time * 0.17) * 0.4;
     }
-    if (this.state === 'COMPLETED') goalPos.z -= 0.9; // subtle final push-in
+    if (this.state === 'WAITING_FOR_GIFT_OPEN') goalPos.z -= 0.9 + this.charge * 0.8; // push in, more while the fist is closed
 
     // parallax from hand / pointer
     this.parallax.lerp(this.parallaxTarget, damp(2, dt));
