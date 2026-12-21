@@ -1,0 +1,77 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>Landmark recorder</title>
+  </head>
+  <body>
+    <canvas id="c" width="640" height="480"></canvas>
+    <script type="module">
+      // Runs the REAL MediaPipe Hand Landmarker (VIDEO mode, temporal tracking) on synthetic
+      // camera frames: real hand photos moved along gesture paths. Records raw landmarks so the
+      // unit tests can replay genuine model output (noise, jitter, dropouts included).
+      import { FilesetResolver, HandLandmarker } from '/node_modules/@mediapipe/tasks-vision/vision_bundle.mjs';
+
+      const W = 640, H = 480;
+      const canvas = document.getElementById('c');
+      const g = canvas.getContext('2d', { willReadFrequently: true });
+
+      const loadImg = (src) => new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = src; });
+
+      async function makeLandmarker() {
+        const fileset = await FilesetResolver.forVisionTasks('/public/mediapipe/wasm');
+        return HandLandmarker.createFromOptions(fileset, {
+          baseOptions: { modelAssetPath: '/public/mediapipe/models/hand_landmarker.task', delegate: 'CPU' },
+          runningMode: 'VIDEO',
+          numHands: 1,
+          minHandDetectionConfidence: 0.55,
+          minHandPresenceConfidence: 0.5,
+          minTrackingConfidence: 0.5,
+        });
+      }
+
+      // sprite: { img, sx, sy, sw, sh } crop of a photo; drawn centred at (x, y) with height h (px)
+      function draw(sprite, x, y, h, rot = 0) {
+        g.fillStyle = '#d9d4cc';
+        g.fillRect(0, 0, W, H);
+        // mild sensor noise / lighting variation so frames are never identical
+        const w = (sprite.sw / sprite.sh) * h;
+        g.save();
+        g.translate(x, y);
+        g.rotate(rot);
+        g.drawImage(sprite.img, sprite.sx, sprite.sy, sprite.sw, sprite.sh, -w / 2, -h / 2, w, h);
+        g.restore();
+      }
+
+      window.record = async (scenarios) => {
+        const out = {};
+        const images = {};
+        for (const sc of scenarios) {
+          const lmk = await makeLandmarker(); // fresh tracker per scenario (no state carry-over)
+          const frames = [];
+          let t = 1000;
+          for (const f of sc.frames) {
+            if (!images[f.src]) images[f.src] = await loadImg(f.src);
+            const img = images[f.src];
+            const crop = f.crop ?? [0, 0, 1, 1];
+            const sprite = { img, sx: crop[0] * img.width, sy: crop[1] * img.height, sw: crop[2] * img.width, sh: crop[3] * img.height };
+            if (f.blank) { g.fillStyle = '#d9d4cc'; g.fillRect(0, 0, W, H); }
+            else draw(sprite, f.x * W, f.y * H, f.h * H, f.rot ?? 0);
+            t += f.dt ?? 33;
+            const r = lmk.detectForVideo(canvas, t);
+            const lm = r.landmarks?.[0];
+            frames.push({
+              t,
+              lm: lm ? lm.map((p) => [+p.x.toFixed(5), +p.y.toFixed(5), +p.z.toFixed(5)]) : null,
+              score: r.handedness?.[0]?.[0]?.score ?? null,
+            });
+          }
+          lmk.close();
+          out[sc.name] = { aspect: W / H, frames };
+        }
+        return out;
+      };
+      window.ready = true;
+    </script>
+  </body>
+</html>

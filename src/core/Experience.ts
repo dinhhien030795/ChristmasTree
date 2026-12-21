@@ -1,14 +1,17 @@
 import { AudioManager } from '../audio/AudioManager';
-import { ChristmasScene } from '../scene/ChristmasScene';
-import { GestureRecognizer, type GestureEvent } from '../tracking/GestureRecognizer';
+import { ChristmasScene, PRE_EXPLOSION } from '../scene/ChristmasScene';
+import { GestureRecognizer, type GestureEvent, type TrackingState } from '../tracking/GestureRecognizer';
+import type { CircleDirection } from '../tracking/gestureDetectors';
+import type { HandPose } from '../tracking/handFeatures';
 import { CameraError, HandTrackingManager, type HandFrame } from '../tracking/HandTrackingManager';
 import { PointerGestureInput } from '../tracking/PointerGestureInput';
-import { ExperienceStateManager, stateIndex, type ExperienceState } from './ExperienceStateManager';
-import { clamp, easeInOutCubic } from './math';
+import { ExperienceStateManager, gestureToEvent, stateIndex, type ExperienceState } from './ExperienceStateManager';
+import { clamp, damp, easeInOutCubic } from './math';
+import type { PerfSnapshot } from './PerformanceMonitor';
 import { detectQuality, type QualitySettings } from './quality';
 import { Store } from './store';
 
-export type CameraStatus = 'off' | 'starting' | 'live' | 'unavailable';
+export type CameraStatus = 'off' | 'starting' | 'live' | 'stalled' | 'unavailable';
 export type InputMode = 'hand' | 'pointer';
 
 export interface UIState {
@@ -18,12 +21,15 @@ export interface UIState {
   cameraError: string | null;
   inputMode: InputMode;
   handPresent: boolean;
+  tracking: TrackingState;
+  pose: HandPose;
   gesture: string; // human label of the currently recognized gesture
   recognized: string | null; // short-lived "recognized!" toast
   giftStep: 'close' | 'open'; // unwrap gesture: close the hand, then open it
   muted: boolean;
   previewOn: boolean;
   quality: string;
+  debug: boolean;
 }
 
 /** Live high-frequency values read by the UI in its own rAF (no React re-render). */
@@ -34,13 +40,23 @@ export interface LiveValues {
   formation: number;
   fps: number;
   lastFrame: HandFrame | null;
+  rotationDir: CircleDirection;
+  rotationAcceptedAt: number; // performance.now() of the last accepted clockwise movement
+  rotationTracking: boolean; // open palm is stable and the circle is being followed
+  extension: number[]; // thumb..pinky 0..1
+  perf: PerfSnapshot;
 }
 
 const CHARGE_SECONDS = 2.8;
 const DISCHARGE_SECONDS = 1.6;
-const EXPLOSION_SECONDS = 4.2;
-const FORMATION_SECONDS = 6.0;
+const EXPLOSION_SECONDS = 4.2 + PRE_EXPLOSION;
+/** How far the hand's circle alone forms the greeting; the rest finishes after the gesture. */
+const GESTURE_FORMATION = 0.85;
+/** Time to finish the remaining formation once the circle completes. */
+const FORMATION_FINISH_SECONDS = 2.2;
 const TEXT_LIFT = 11;
+/** A hand frame older than this is stale: the camera or detector stopped delivering. */
+const STALE_FRAME_MS = 400;
 
 /**
  * Experience — the orchestrator. Wires the hand tracker, gesture recognizer,
@@ -56,7 +72,19 @@ export class Experience {
   readonly pointer: PointerGestureInput;
   readonly audio = new AudioManager();
   readonly ui: Store<UIState>;
-  readonly live: LiveValues = { charge: 0, rotation: 0, swipe: 0, formation: 0, fps: 60, lastFrame: null };
+  readonly live: LiveValues = {
+    charge: 0,
+    rotation: 0,
+    swipe: 0,
+    formation: 0,
+    fps: 60,
+    lastFrame: null,
+    rotationDir: 'none',
+    rotationAcceptedAt: -Infinity,
+    rotationTracking: false,
+    extension: [0, 0, 0, 0, 0],
+    perf: null as unknown as PerfSnapshot,
+  };
 
   private charge = 0;
   private formation = 0;
@@ -70,11 +98,17 @@ export class Experience {
   private snowLevel = 1;
   private giftArmed = false;
   private giftTension = 0;
+  private lastHandFrameAt = 0;
+  private spin = 0;
+  private finishRate = 0.1;
+  private baseDetectionFps: number;
 
   constructor(container: HTMLElement) {
     this.quality = detectQuality();
     this.scene = new ChristmasScene(container, this.quality);
     this.tracking = new HandTrackingManager(this.quality.handDetectionFps);
+    this.baseDetectionFps = this.quality.handDetectionFps;
+    this.live.perf = this.scene.perf.snapshot;
     this.pointer = new PointerGestureInput(this.scene.renderer.domElement);
     const muted = localStorage.getItem('xmas-muted') === '1';
     this.ui = new Store<UIState>({
@@ -84,12 +118,15 @@ export class Experience {
       cameraError: null,
       inputMode: 'hand',
       handPresent: false,
+      tracking: 'searching',
+      pose: 'none',
       gesture: '',
       recognized: null,
       giftStep: 'close',
       muted,
       previewOn: false,
       quality: this.quality.tier,
+      debug: new URLSearchParams(location.search).get('debug') === '1',
     });
 
     this.disposers.push(
@@ -103,6 +140,10 @@ export class Experience {
       this.scene.onFrame((dt) => this.tick(dt)),
     );
     this.tracking.onFailure = (err) => this.fallbackToPointer(err);
+    this.tracking.onStatus = (st) => this.ui.set({ cameraStatus: st === 'stalled' ? 'stalled' : 'live' });
+    (window as unknown as { __xmasPerf?: () => PerfSnapshot }).__xmasPerf = () => ({ ...this.scene.perf.snapshot });
+    // ?debug=1 exposes the engine for console inspection and automated browser checks
+    if (this.ui.get().debug) (window as unknown as { __xmas?: Experience }).__xmas = this;
     this.scene.start();
     void this.load();
   }
@@ -146,9 +187,12 @@ export class Experience {
       insecure: 'Camera needs a secure (https) connection. Play with touch or mouse instead.',
       unsupported: 'This browser can’t use the camera. Play with touch or mouse instead.',
       model: 'Hand tracking couldn’t start on this device. Play with touch or mouse instead.',
+      timeout: 'The camera took too long to start. Play with touch or mouse, or try the camera again.',
+      ended: 'The camera was disconnected. Play with touch or mouse, or try the camera again.',
       unknown: 'The camera couldn’t start. Play with touch or mouse instead.',
     };
-    this.ui.set({ cameraStatus: 'unavailable', cameraError: friendly[err.kind] ?? friendly.unknown, inputMode: 'pointer', previewOn: false });
+    this.ui.set({ cameraStatus: 'unavailable', cameraError: friendly[err.kind] ?? friendly.unknown, inputMode: 'pointer', previewOn: false, handPresent: false });
+    this.recognizer.clearHand(); // drop any held pose immediately
   }
 
   restart() {
@@ -157,6 +201,7 @@ export class Experience {
 
   exit() {
     this.tracking.stop();
+    this.recognizer.clearHand();
     this.audio.chargeStop();
     this.fsm.dispatch('EXIT');
     this.ui.set({ cameraStatus: 'off', previewOn: false, handPresent: false });
@@ -167,7 +212,12 @@ export class Experience {
     this.ui.set({ cameraStatus: 'starting', cameraError: null });
     try {
       await this.tracking.start();
-      this.ui.set({ cameraStatus: 'live', inputMode: 'hand' });
+      if (!this.tracking.isRunning || this.fsm.state === 'IDLE') {
+        if (this.fsm.state === 'IDLE') this.tracking.stop();
+        return; // cancelled (exit during start)
+      }
+      this.recognizer.reset();
+      this.ui.set({ cameraStatus: 'live', inputMode: 'hand', cameraError: null });
     } catch (e) {
       this.fallbackToPointer(e instanceof CameraError ? e : new CameraError('unknown', String(e)));
     }
@@ -213,11 +263,15 @@ export class Experience {
       case 'WAITING_FOR_CLOCKWISE_ROTATION':
         this.recognizer.resetRotation();
         this.pointer.resetRotation();
+        this.spin = 0;
         this.scene.prepareTypography(); // match the current screen shape
         break;
       case 'FORMING_MESSAGE':
         this.audio.formationChime();
-        this.toast('Clockwise rotation — gathering the snow');
+        this.scene.formationBurst();
+        // finish the remaining formation smoothly from wherever the hand left it
+        this.finishRate = Math.max(0.12, (1 - this.formation) / FORMATION_FINISH_SECONDS);
+        this.toast('Clockwise circle — the snow is gathering');
         break;
       case 'WAITING_FOR_UPWARD_SWIPE':
         this.recognizer.resetSwipe();
@@ -249,6 +303,7 @@ export class Experience {
     this.live.charge = 0;
     this.live.rotation = 0;
     this.live.formation = 0;
+    this.spin = 0;
     this.scene.reset();
     this.recognizer.reset();
     this.pointer.resetRotation();
@@ -264,21 +319,8 @@ export class Experience {
 
   private onGesture(e: GestureEvent, source: 'hand' | 'pointer') {
     if (source === 'pointer' && e !== 'fist') this.lastPointerUse = performance.now();
-    const s = this.fsm.state;
-    switch (e) {
-      case 'openPalm':
-        if (s === 'WAITING_FOR_OPEN_PALM') this.fsm.dispatch('OPEN_PALM');
-        else if (s === 'WAITING_FOR_GIFT_OPEN' && this.giftArmed) this.fsm.dispatch('OPEN_GIFT');
-        break;
-      case 'clockwise':
-        if (s === 'WAITING_FOR_CLOCKWISE_ROTATION' && this.fsm.timeInState > 400) this.fsm.dispatch('CLOCKWISE_ROTATION');
-        break;
-      case 'swipeUp':
-        if (s === 'WAITING_FOR_UPWARD_SWIPE' && this.fsm.timeInState > 500) this.fsm.dispatch('SWIPE_UP');
-        break;
-      case 'fist':
-        break; // handled continuously in tick() via fistHeld
-    }
+    const ev = gestureToEvent(this.fsm.state, e, this.fsm.timeInState, this.giftArmed);
+    if (ev) this.fsm.dispatch(ev);
   }
 
   // ------------------------------------------------------------------ per frame
@@ -294,44 +336,76 @@ export class Experience {
     // feed the newest hand frame (tracking runs at its own rate)
     const frame = this.pendingHandFrame;
     this.pendingHandFrame = null;
-    const snap = frame ? this.recognizer.update(frame.landmarks, frame.time, frame.aspect) : this.recognizer.snapshot;
+    let snap = this.recognizer.snapshot;
     if (frame) {
-      const present = snap.handPresent;
-      if (present !== this.ui.get().handPresent) this.ui.set({ handPresent: present });
+      this.lastHandFrameAt = frame.time;
+      snap = this.recognizer.update(frame.landmarks, frame.time, frame.aspect, frame.confidence);
+      this.scene.perf.trackingLatency(now - frame.time);
+    } else if (snap.handPresent && now - this.lastHandFrameAt > STALE_FRAME_MS) {
+      // Stale landmarks must never keep a gesture alive (camera stalled, tab throttled, detector died).
+      snap = this.recognizer.update(null, now);
+    }
+    if (frame || !snap.handPresent) {
+      const ui = this.ui.get();
+      if (snap.handPresent !== ui.handPresent || snap.tracking !== ui.tracking || snap.pose !== ui.pose) {
+        this.ui.set({ handPresent: snap.handPresent, tracking: snap.tracking, pose: snap.pose });
+      }
       if (snap.palm) this.scene.setParallax((snap.palm.x - 0.5) * 2, (snap.palm.y - 0.5) * 2);
     }
+    this.live.extension = snap.features?.extension ?? [0, 0, 0, 0, 0];
+    if (snap.lastGestureLatency) this.scene.perf.gestureLatency(snap.lastGestureLatency);
 
     const s = this.fsm.state;
     const fistHeld = snap.fistHeld || this.pointer.held;
+    // During a brief detection dropout the stable fist is kept (no flicker), but it must not keep
+    // charging on stale data: the charge pauses until the hand is seen again or is declared lost.
+    // "Fresh" scales with the measured detection interval (slow devices detect at 12-15 Hz).
+    const detectHz = this.tracking.stats.detectHz || this.tracking.detectionRate;
+    const freshMs = Math.max(180, 2.5 * (1000 / Math.max(1, detectHz)));
+    const handFresh = this.pointer.held || now - snap.lastSeenAt < freshMs;
 
     // ---- charging ----
-    if (s === 'READY' && fistHeld && this.fsm.timeInState > 300) this.fsm.dispatch('FIST_DETECTED');
+    if (s === 'READY' && fistHeld && handFresh && this.fsm.timeInState > 300) this.fsm.dispatch('FIST_DETECTED');
     if (this.fsm.state === 'CHARGING') {
-      this.charge = clamp(this.charge + (fistHeld ? dt / CHARGE_SECONDS : -dt / DISCHARGE_SECONDS));
+      const rate = fistHeld ? (handFresh ? 1 / CHARGE_SECONDS : 0) : -1 / DISCHARGE_SECONDS;
+      this.charge = clamp(this.charge + dt * rate);
       this.audio.setCharge(this.charge);
       if (this.charge >= 1) this.fsm.dispatch('CHARGE_COMPLETE');
       else if (this.charge <= 0 && !fistHeld) this.fsm.dispatch('CHARGE_CANCELLED');
     }
     if (this.fsm.state === 'WAITING_FOR_OPEN_PALM') this.charge = 1;
-    this.scene.setCharge(this.fsm.state === 'EXPLODING' ? 0 : this.charge);
+    // keep the tree fully charged through the energy pulse, then hand over to the particles
+    this.scene.setCharge(this.fsm.state === 'EXPLODING' ? (this.stageTime < PRE_EXPLOSION ? 1 : 0) : this.charge);
     this.live.charge = this.charge;
 
     // ---- explosion settles ----
     if (this.fsm.state === 'EXPLODING' && this.stageTime > EXPLOSION_SECONDS) this.fsm.dispatch('EXPLOSION_COMPLETE');
 
-    // ---- rotation: progress pre-pulls particles a little as feedback ----
-    const rot = Math.max(snap.rotationProgress, this.pointer.rotationProgress);
+    // ---- clockwise circle: the hand's progress directly drives the formation ----
+    const usePointer = this.pointer.rotationProgress > snap.rotationProgress;
+    const rot = usePointer ? this.pointer.rotationProgress : snap.rotationProgress;
+    const circle = usePointer ? this.pointer.circleState : snap.circle;
     if (this.fsm.state === 'WAITING_FOR_CLOCKWISE_ROTATION') {
       this.live.rotation = rot;
-      const pre = rot * 0.1;
-      this.formation += (pre - this.formation) * Math.min(1, dt * 3);
+      this.live.rotationDir = circle.direction;
+      this.live.rotationAcceptedAt = circle.lastAcceptedAt;
+      this.live.rotationTracking = circle.tracking || this.pointer.held;
+      // Follow the gesture smoothly: quick to advance, slow to recede when the hand pauses,
+      // so particles settle instead of snapping back.
+      const goal = rot * GESTURE_FORMATION;
+      const rate = goal > this.formation ? damp(6, dt) : damp(0.6, dt);
+      this.formation += (goal - this.formation) * rate;
+      this.spin += (rot * 3.6 - this.spin) * damp(5, dt);
       this.scene.setFormation(this.formation);
+      this.scene.setSwirl(this.spin);
     }
 
-    // ---- typography formation ----
+    // ---- typography formation finishes after the gesture ----
     if (this.fsm.state === 'FORMING_MESSAGE') {
-      this.formation = clamp(this.formation + dt / FORMATION_SECONDS);
+      this.formation = clamp(this.formation + dt * this.finishRate);
+      this.spin += (3.6 * 1.25 - this.spin) * damp(2, dt);
       this.scene.setFormation(this.formation);
+      this.scene.setSwirl(this.spin);
       if (this.formation >= 1 && this.stageTime > 0.5) this.fsm.dispatch('FORMATION_COMPLETE');
     }
     // dim falling snow while the greeting is on screen so the letters stay readable
@@ -370,16 +444,35 @@ export class Experience {
       this.lastGestureLabelAt = now;
       this.ui.set({ gesture: this.gestureLabel(snap.handPresent, snap.pose, fistHeld, rot) });
       this.live.fps = this.scene.fps;
+      this.adaptTracking();
     }
+  }
+
+  /** Keeps hand tracking responsive without starving rendering on slow devices. */
+  private adaptTracking() {
+    const p = this.scene.perf.snapshot;
+    const t = this.tracking.stats;
+    p.detectHz = t.detectHz;
+    p.detectMs = t.detectMs;
+    p.delegate = t.delegate;
+    if (!this.tracking.isRunning) return;
+    // Detection runs on the main thread: when frames are slow AND detection is expensive,
+    // detect less often (never below 12 Hz, which still tracks a swipe); restore when healthy.
+    let fps = this.baseDetectionFps;
+    if (p.fps < 24 && t.detectMs > 12) fps = Math.max(12, this.baseDetectionFps - 6);
+    else if (p.fps < 40 && t.detectMs > 20) fps = Math.max(12, this.baseDetectionFps - 4);
+    if (fps !== this.tracking.detectionRate) this.tracking.setDetectionFps(fps);
   }
 
   private gestureLabel(present: boolean, pose: string, fistHeld: boolean, rot: number): string {
     const s = this.fsm.state;
     if (this.pointer.held && !present) return s === 'WAITING_FOR_CLOCKWISE_ROTATION' ? 'Circling' : 'Holding';
     if (!present) return this.ui.get().inputMode === 'hand' ? (this.quality.isMobile ? 'Hold the phone at arm’s length · show your hand' : 'Show your hand') : '';
-    if (s === 'WAITING_FOR_CLOCKWISE_ROTATION' && rot > 0.05) return `Rotating ${Math.round(rot * 100)}%`;
+    if (s === 'WAITING_FOR_CLOCKWISE_ROTATION' && rot > 0.05) return `Circling ${Math.round(rot * 100)}%`;
     if (fistHeld) return 'Fist';
     if (pose === 'open') return 'Open palm';
+    if (pose === 'occluded') return 'Move your hand fully into view';
+    if (pose === 'partial') return 'Partly open hand';
     return 'Hand detected';
   }
 

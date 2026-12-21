@@ -236,7 +236,7 @@ export class ChristmasTypography {
   setFormation(p: number) {
     this.group.visible = p > 0;
     this.uniforms.uReveal.value = smoothstep(0.62, 1.0, p);
-    this.spiral.setProgress(smoothstep(0.35, 0.95, p));
+    this.spiral.setProgress(smoothstep(0.2, 0.9, p)); // golden trails appear from ~20% of the circle
     this.backdropMat.opacity = smoothstep(0.2, 0.9, p) * 0.9;
   }
 

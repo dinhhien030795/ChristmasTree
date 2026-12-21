@@ -26,9 +26,9 @@ function instructionFor(phase: ExperienceState, pointer: boolean, giftStep: 'clo
     case 'WAITING_FOR_OPEN_PALM':
       return { icon: 'palm', text: pointer ? 'LET GO TO RELEASE THE MAGIC' : 'OPEN YOUR HAND TO RELEASE THE MAGIC', emphasis: true };
     case 'WAITING_FOR_CLOCKWISE_ROTATION':
-      return { icon: 'rotate', text: pointer ? 'Draw a clockwise circle to gather the snow' : 'Rotate your open hand clockwise' };
+      return { icon: 'rotate', text: pointer ? 'Draw a clockwise circle to gather the snow' : 'Draw a small clockwise circle with your open palm' };
     case 'WAITING_FOR_UPWARD_SWIPE':
-      return { icon: 'up', text: pointer ? 'Swipe up to reveal your gift' : 'Swipe your hand upward' };
+      return { icon: 'up', text: pointer ? 'Swipe up to reveal your gift' : 'Swipe your open hand upward' };
     case 'WAITING_FOR_GIFT_OPEN':
       if (pointer) return { icon: 'palm', text: 'Tap to unwrap your gift' };
       return giftStep === 'close'
@@ -53,6 +53,7 @@ export function ExperienceUI({ exp }: { exp: Experience }) {
         <>
           <header className="hud-top">
             <StatusPill ui={ui} />
+            {ui.debug && <PerfOverlay exp={exp} />}
             <div className="hud-actions">
               <IconButton label={ui.muted ? 'Unmute sound' : 'Mute sound'} onClick={() => exp.toggleMute()} icon={ui.muted ? 'muted' : 'sound'} />
               {ui.cameraStatus === 'live' && (
@@ -85,8 +86,10 @@ export function ExperienceUI({ exp }: { exp: Experience }) {
               </div>
             )}
             {(ui.phase === 'CHARGING' || ui.phase === 'WAITING_FOR_OPEN_PALM') && <ChargeBar exp={exp} />}
-            {ui.phase === 'WAITING_FOR_CLOCKWISE_ROTATION' && <RotationRing exp={exp} />}
-            {ui.gesture && ui.phase !== 'COMPLETED' && ui.phase !== 'REVEALING_GIFT' && ui.phase !== 'OPENING_GIFT' && <div className="gesture-chip">{ui.gesture}</div>}
+            {ui.phase === 'WAITING_FOR_CLOCKWISE_ROTATION' && <CircleProgress exp={exp} pointer={pointerMode} />}
+            {ui.phase === 'WAITING_FOR_UPWARD_SWIPE' && !pointerMode && <SwipeMeter exp={exp} />}
+            {showHandFeedback(ui) && <HandFeedback exp={exp} ui={ui} />}
+            {pointerMode && ui.gesture && <div className="gesture-chip">{ui.gesture}</div>}
           </footer>
 
           {ui.previewOn && ui.cameraStatus === 'live' && <CameraPreview exp={exp} />}
@@ -143,22 +146,77 @@ function IntroScreen({ exp, loading }: { exp: Experience; loading: boolean }) {
 }
 
 function StatusPill({ ui }: { ui: UIState }) {
-  let cls = 'off';
-  let text = 'Camera off';
-  if (ui.cameraStatus === 'starting') {
-    cls = 'starting';
-    text = 'Starting camera';
-  } else if (ui.cameraStatus === 'live') {
-    cls = ui.handPresent ? 'live' : 'searching';
-    text = ui.handPresent ? 'Hand tracked' : 'Camera on';
-  } else if (ui.cameraStatus === 'unavailable') {
-    cls = 'pointer';
-    text = 'Touch & mouse mode';
+  if (ui.cameraStatus === 'unavailable' || ui.cameraStatus === 'off') {
+    return (
+      <div className="status-pill pointer" role="status">
+        <span className="dot" />
+        {ui.cameraStatus === 'off' ? 'Camera off' : 'Touch & mouse mode'}
+      </div>
+    );
   }
+  const cam = ui.cameraStatus === 'live' ? 'on' : ui.cameraStatus === 'stalled' ? 'stalled' : 'starting';
+  const camText = cam === 'on' ? 'Camera' : cam === 'stalled' ? 'Camera paused' : 'Starting camera';
+  const hand = ui.handPresent ? (ui.tracking === 'recovering' ? 'recovering' : 'tracked') : 'searching';
+  const handText = hand === 'tracked' ? 'Hand' : hand === 'recovering' ? 'Hand found' : 'Searching';
   return (
-    <div className={`status-pill ${cls}`}>
-      <span className="dot" />
-      {text}
+    <div className="status-pill duo" role="status" aria-live="polite">
+      <span className={`seg cam-${cam}`}>
+        <span className="dot" />
+        {camText}
+      </span>
+      {cam === 'on' && (
+        <span className={`seg hand-${hand}`}>
+          <span className="dot" />
+          {handText}
+        </span>
+      )}
+    </div>
+  );
+}
+
+function showHandFeedback(ui: UIState) {
+  if (ui.inputMode !== 'hand' || ui.cameraStatus !== 'live') return false;
+  return !['COMPLETED', 'REVEALING_GIFT', 'OPENING_GIFT', 'EXPLODING', 'FORMING_MESSAGE', 'CAMERA_INITIALIZING'].includes(ui.phase);
+}
+
+const POSE_LABEL: Record<string, string> = {
+  none: 'Show your hand',
+  fist: 'Fist',
+  open: 'Open palm',
+  partial: 'Partly open',
+  occluded: 'Hand partly out of view',
+};
+const FINGERS = ['Thumb', 'Index', 'Middle', 'Ring', 'Pinky'];
+
+/** Live finger extension bars + recognised pose, so people see what the camera sees. */
+function HandFeedback({ exp, ui }: { exp: Experience; ui: UIState }) {
+  const bars = useRef<(HTMLSpanElement | null)[]>([]);
+  useEffect(() => {
+    let id = 0;
+    const loop = () => {
+      const ext = exp.live.extension;
+      bars.current.forEach((b, i) => {
+        if (!b) return;
+        const v = ext[i] ?? 0;
+        b.style.transform = `scaleY(${0.15 + 0.85 * v})`;
+        b.classList.toggle('on', v > 0.6);
+      });
+      id = requestAnimationFrame(loop);
+    };
+    loop();
+    return () => cancelAnimationFrame(id);
+  }, [exp]);
+  const label = ui.handPresent ? (ui.tracking === 'recovering' ? 'Hand found' : POSE_LABEL[exp.recognizer.snapshot.rawPose] ?? 'Hand') : ui.gesture || POSE_LABEL.none;
+  return (
+    <div className={`hand-feedback ${ui.handPresent ? 'present' : ''} pose-${ui.pose}`} aria-label={`Recognised: ${label}`}>
+      <span className="fingers" aria-hidden>
+        {FINGERS.map((f, i) => (
+          <span className="finger" key={f} title={f}>
+            <span className="finger-fill" ref={(el) => void (bars.current[i] = el)} />
+          </span>
+        ))}
+      </span>
+      <span className="pose-label">{label}</span>
     </div>
   );
 }
@@ -198,25 +256,110 @@ function ChargeBar({ exp }: { exp: Experience }) {
   );
 }
 
-function RotationRing({ exp }: { exp: Experience }) {
+/**
+ * Circular progress for the clockwise gesture: the arc fills in real time, an arrow
+ * rides the arc tip, accepted clockwise movement pulses, counter-clockwise warns.
+ */
+function CircleProgress({ exp, pointer }: { exp: Experience; pointer: boolean }) {
+  const root = useRef<HTMLDivElement>(null);
   const arc = useRef<SVGCircleElement>(null);
-  const C = 2 * Math.PI * 22;
+  const tip = useRef<SVGGElement>(null);
+  const hint = useRef<HTMLSpanElement>(null);
+  const R = 26;
+  const C = 2 * Math.PI * R;
   useEffect(() => {
     let id = 0;
+    let shown = 0;
+    let lastHint = '';
     const loop = () => {
-      if (arc.current) arc.current.style.strokeDashoffset = String(C * (1 - exp.live.rotation));
+      const L = exp.live;
+      shown += (L.rotation - shown) * 0.35; // tiny smoothing for the display only
+      if (arc.current) arc.current.style.strokeDashoffset = String(C * (1 - shown));
+      if (tip.current) tip.current.setAttribute('transform', `rotate(${shown * 360} 32 32)`);
+      const now = performance.now();
+      const el = root.current;
+      if (el) {
+        el.classList.toggle('accepted', now - L.rotationAcceptedAt < 160);
+        el.classList.toggle('ccw', L.rotationDir === 'ccw');
+        el.classList.toggle('idle', !pointer && !L.rotationTracking);
+      }
+      let text: string;
+      if (L.rotationDir === 'ccw') text = 'Other way — clockwise ↻';
+      else if (!pointer && !L.rotationTracking) text = exp.ui.get().handPresent ? 'Open your palm to the camera' : 'Show your open hand';
+      else if (shown < 0.05) text = 'Small circle, like stirring';
+      else if (shown < 0.95) text = `${Math.round(shown * 100)}%`;
+      else text = 'Magic!';
+      if (text !== lastHint && hint.current) {
+        hint.current.textContent = text;
+        lastHint = text;
+      }
       id = requestAnimationFrame(loop);
     };
     loop();
     return () => cancelAnimationFrame(id);
-  }, [exp, C]);
+  }, [exp, C, pointer]);
   return (
-    <svg className="rotation-ring" viewBox="0 0 56 56" aria-hidden>
-      <circle cx="28" cy="28" r="22" className="ring-track" />
-      <circle cx="28" cy="28" r="22" className="ring-fill" ref={arc} strokeDasharray={C} strokeDashoffset={C} transform="rotate(-90 28 28)" />
-      <path d="M28 14 l4 -3 M28 14 l4 3" className="ring-arrow" />
-    </svg>
+    <div className="circle-progress" ref={root}>
+      <svg viewBox="0 0 64 64" aria-hidden>
+        <circle cx="32" cy="32" r={R} className="ring-track" />
+        <circle cx="32" cy="32" r={R} className="ring-fill" ref={arc} strokeDasharray={C} strokeDashoffset={C} transform="rotate(-90 32 32)" />
+        {/* arrow head at the arc tip, pointing clockwise */}
+        <g ref={tip}>
+          <path d="M32 6 l-4.5 -3.5 M32 6 l-4.5 3.5" className="ring-arrow" transform="translate(4 0)" />
+          <circle cx="32" cy="6" r="2.2" className="ring-dot" />
+        </g>
+        <path d="M24 32 a8 8 0 1 1 8 8" className="ring-glyph" />
+        <path d="M32 40 l-3 -3 M32 40 l-3 3" className="ring-glyph" />
+      </svg>
+      <span className="circle-hint" ref={hint} aria-live="polite" />
+    </div>
   );
+}
+
+/** Small upward arrow that fills as the hand starts moving up. */
+function SwipeMeter({ exp }: { exp: Experience }) {
+  const fill = useRef<HTMLSpanElement>(null);
+  useEffect(() => {
+    let id = 0;
+    let shown = 0;
+    const loop = () => {
+      const v = exp.live.swipe;
+      shown = v > shown ? v : shown + (v - shown) * 0.08;
+      if (fill.current) fill.current.style.transform = `scaleY(${shown})`;
+      id = requestAnimationFrame(loop);
+    };
+    loop();
+    return () => cancelAnimationFrame(id);
+  }, [exp]);
+  return (
+    <div className="swipe-meter" aria-hidden>
+      <span className="swipe-track">
+        <span className="swipe-fill" ref={fill} />
+      </span>
+      <svg viewBox="0 0 24 24" className="swipe-arrow">
+        <path d="M12 19V6" />
+        <path d="M6 11l6-6 6 6" />
+      </svg>
+    </div>
+  );
+}
+
+/** ?debug=1: live performance numbers used by the runtime quality adaptation. */
+function PerfOverlay({ exp }: { exp: Experience }) {
+  const el = useRef<HTMLPreElement>(null);
+  useEffect(() => {
+    const t = setInterval(() => {
+      const p = exp.live.perf;
+      if (!el.current || !p) return;
+      el.current.textContent =
+        `${p.fps.toFixed(0)} fps · ${p.frameMs.toFixed(1)} ms (p95 ${p.frameP95.toFixed(1)})\n` +
+        `detect ${p.detectHz.toFixed(0)} Hz · ${p.detectMs.toFixed(1)} ms · ${p.delegate}\n` +
+        `track lat ${p.trackingLatency.toFixed(0)} ms · gesture ${p.gestureLatency.toFixed(0)} ms\n` +
+        `quality L${p.qualityLevel} · pr ${p.pixelRatio.toFixed(2)} · ${exp.quality.tier} ${exp.quality.magicParticles / 1000}k`;
+    }, 500);
+    return () => clearInterval(t);
+  }, [exp]);
+  return <pre className="perf-overlay" ref={el} />;
 }
 
 function FinalMessage({ exp }: { exp: Experience }) {

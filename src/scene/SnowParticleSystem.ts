@@ -103,6 +103,15 @@ export class SnowParticleSystem {
     }
   }
 
+  /** Runtime quality adaptation: draw only a fraction of the flakes (their order is random). */
+  setFraction(f: number) {
+    for (const o of this.group.children) {
+      const pts = o as THREE.Points;
+      const n = pts.geometry?.attributes.position?.count;
+      if (n) pts.geometry.setDrawRange(0, Math.max(1, Math.floor(n * f)));
+    }
+  }
+
   setIntensity(v: number) {
     this.mats[0].uniforms.uOpacity.value = 0.85 * v;
     this.mats[1].uniforms.uOpacity.value = 0.22 * v;
