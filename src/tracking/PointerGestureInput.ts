@@ -1,4 +1,4 @@
-import { OrbitRotationTracker, SwipeUpDetector } from './gestureDetectors';
+import { CircleGestureTracker, SwipeUpDetector } from './gestureDetectors';
 import type { GestureEvent } from './GestureRecognizer';
 
 /**
@@ -6,7 +6,7 @@ import type { GestureEvent } from './GestureRecognizer';
  * as the hand recognizer, so the full story can be played without a camera:
  *   press & hold       -> fist (charging)
  *   release            -> open palm
- *   drag in a circle   -> clockwise rotation (same orbit detector as the hand)
+ *   drag in a circle   -> clockwise rotation (same circle detector as the hand)
  *   quick upward drag  -> swipe up
  * Keyboard: hold Space to charge, release Space to open, → to rotate, ↑ to swipe.
  */
@@ -14,10 +14,10 @@ export class PointerGestureInput {
   held = false;
   rotationProgress = 0;
   private keyRotation = 0;
-  private orbit = new OrbitRotationTracker(320, 0.03, 0.6);
-  private swipe = new SwipeUpDetector(0.14, 0.5, 700, 1000);
+  // A pointer is precise, so ask for a slightly longer arc than the hand does.
+  private circle = new CircleGestureTracker({ targetDeg: 300, minStep: 0.01 });
+  private swipe = new SwipeUpDetector({ minDistance: 0.14, palmDistance: 0, minVelocity: 0.5, windowMs: 700, cooldownMs: 1000, maxSlope: 0.8 });
   private pointerId: number | null = null;
-  private lastMoveT = 0;
   private listeners = new Set<(e: GestureEvent) => void>();
   private rotationArmed = true;
   /** Set by the owner on any pointer activity, to show touch hints. */
@@ -50,11 +50,10 @@ export class PointerGestureInput {
     if (this.pointerId !== null) return;
     this.pointerId = e.pointerId;
     this.held = true;
-    this.orbit.break();
+    this.circle.break();
     this.swipe.reset();
     const p = this.norm(e);
-    this.swipe.update(p.x, p.y, e.timeStamp);
-    this.lastMoveT = e.timeStamp;
+    this.swipe.update(p.x, p.y, e.timeStamp, 0);
     this.emit('fist');
     this.onActivity?.();
   };
@@ -62,19 +61,17 @@ export class PointerGestureInput {
   private move = (e: PointerEvent) => {
     if (e.pointerId !== this.pointerId) return;
     const now = e.timeStamp; // event time, robust to busy main-thread frames
-    const dt = this.lastMoveT ? Math.min(0.1, (now - this.lastMoveT) / 1000) : 1 / 60;
-    this.lastMoveT = now;
     const p = this.norm(e);
-    this.orbit.update(p.x, p.y, now, dt);
+    this.circle.update(p.x, p.y, 0.1, now, true);
     this.updateRotation();
-    if (this.swipe.update(p.x, p.y, now)) this.emit('swipeUp');
+    if (this.swipe.update(p.x, p.y, now, 0)) this.emit('swipeUp');
   };
 
   private up = (e: PointerEvent) => {
     if (e.pointerId !== this.pointerId) return;
     this.pointerId = null;
     this.held = false;
-    this.orbit.break();
+    this.circle.break();
     this.emit('openPalm');
   };
 
@@ -102,15 +99,19 @@ export class PointerGestureInput {
   };
 
   private updateRotation() {
-    this.rotationProgress = Math.max(this.orbit.acc.progress, this.keyRotation);
+    this.rotationProgress = Math.max(this.circle.state.progress, this.keyRotation);
     if (this.rotationProgress >= 1 && this.rotationArmed) {
       this.rotationArmed = false;
       this.emit('clockwise');
     }
   }
 
+  get circleState() {
+    return this.circle.state;
+  }
+
   resetRotation() {
-    this.orbit.reset();
+    this.circle.reset();
     this.keyRotation = 0;
     this.rotationProgress = 0;
     this.rotationArmed = true;

@@ -129,3 +129,33 @@ export const STATE_ORDER: ExperienceState[] = [
 export function stateIndex(s: ExperienceState): number {
   return STATE_ORDER.indexOf(s);
 }
+
+/** Gestures as produced by the hand recognizer and the pointer fallback. */
+export type GestureName = 'fist' | 'openPalm' | 'clockwise' | 'swipeUp';
+
+/** Minimum time in a waiting state before its gesture is accepted (ignores carry-over motion). */
+export const GESTURE_SETTLE_MS: Partial<Record<ExperienceState, number>> = {
+  WAITING_FOR_CLOCKWISE_ROTATION: 400,
+  WAITING_FOR_UPWARD_SWIPE: 500,
+};
+
+/**
+ * Maps a discrete gesture to the state machine event it means in the current state, or null
+ * when the gesture means nothing right now (wrong stage, too early, gift not armed yet).
+ * The fist is continuous (held -> charging) and handled per frame, not here.
+ */
+export function gestureToEvent(state: ExperienceState, gesture: GestureName, timeInState: number, giftArmed = false): ExperienceEvent | null {
+  const settled = timeInState > (GESTURE_SETTLE_MS[state] ?? 0);
+  switch (gesture) {
+    case 'openPalm':
+      if (state === 'WAITING_FOR_OPEN_PALM') return 'OPEN_PALM';
+      if (state === 'WAITING_FOR_GIFT_OPEN' && giftArmed) return 'OPEN_GIFT';
+      return null;
+    case 'clockwise':
+      return state === 'WAITING_FOR_CLOCKWISE_ROTATION' && settled ? 'CLOCKWISE_ROTATION' : null;
+    case 'swipeUp':
+      return state === 'WAITING_FOR_UPWARD_SWIPE' && settled ? 'SWIPE_UP' : null;
+    default:
+      return null;
+  }
+}

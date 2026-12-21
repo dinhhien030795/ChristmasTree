@@ -7,6 +7,7 @@ import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
 import type { ExperienceState } from '../core/ExperienceStateManager';
 import type { QualitySettings } from '../core/quality';
+import { PerformanceMonitor } from '../core/PerformanceMonitor';
 import { ChristmasGift } from './ChristmasGift';
 import { ChristmasTree } from './ChristmasTree';
 import { ChristmasTypography } from './ChristmasTypography';
@@ -40,6 +41,20 @@ const FinalGradeShader = {
 
 export type FrameCallback = (dt: number, time: number) => void;
 
+/** Energy pulse before the tree dissolves (s). */
+export const PRE_EXPLOSION = 0.55;
+
+/**
+ * Runtime quality ladder used once the pixel ratio is already at its minimum.
+ * Level 0 is the tier's full quality.
+ */
+const QUALITY_LADDER = [
+  { particles: 1.0, snow: 1.0, bloomScale: 1.0, bloom: true },
+  { particles: 0.75, snow: 0.6, bloomScale: 1.0, bloom: true },
+  { particles: 0.55, snow: 0.4, bloomScale: 0.6, bloom: true },
+  { particles: 0.4, snow: 0.3, bloomScale: 0.6, bloom: false },
+];
+
 /**
  * ChristmasScene — owns the renderer, the single continuous Three.js scene,
  * post-processing (bloom, depth of field, vignette/grain), the render loop and
@@ -66,9 +81,11 @@ export class ChristmasScene {
   private running = false;
   private frameCallbacks = new Set<FrameCallback>();
   private pixelRatio: number;
-  private frameTimes: number[] = [];
+  readonly perf: PerformanceMonitor;
+  qualityLevel = 0;
   private lastScaleChange = 0;
   private explodeStart = -1;
+  private released = true;
   private bloomBoost = 0;
   time = 0;
   fps = 60;
@@ -86,6 +103,8 @@ export class ChristmasScene {
       stencil: false,
     });
     this.pixelRatio = Math.min(window.devicePixelRatio || 1, q.maxPixelRatio);
+    // Mobile: hold ~30 fps without thermal throttling; desktop: aim for 60.
+    this.perf = q.isMobile ? new PerformanceMonitor(36, 22, 45) : new PerformanceMonitor(20, 15, 60);
     this.renderer.setPixelRatio(this.pixelRatio);
     this.renderer.setSize(container.clientWidth, container.clientHeight);
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -189,7 +208,8 @@ export class ChristmasScene {
     const h = this.container.clientHeight;
     this.renderer.setSize(w, h);
     this.composer.setSize(w, h);
-    this.bloom.resolution.set(w * this.q.bloomResolutionScale, h * this.q.bloomResolutionScale);
+    const bs = this.q.bloomResolutionScale * QUALITY_LADDER[this.qualityLevel].bloomScale;
+    this.bloom.resolution.set(w * bs, h * bs);
     this.cam.resize(w / Math.max(1, h));
   };
 
@@ -200,7 +220,7 @@ export class ChristmasScene {
     this.time += dt;
     for (const cb of this.frameCallbacks) cb(dt, this.time);
     this.render(dt);
-    this.adaptResolution(dt);
+    this.adaptQuality(dt);
   };
 
   private render(dt: number) {
@@ -209,7 +229,17 @@ export class ChristmasScene {
     this.cam.update(dt, t);
     this.env.update(t, pr, this.fog);
     this.tree.update(t, pr, this.fog);
-    const explodeT = this.explodeStart >= 0 ? t - this.explodeStart : -1;
+    let explodeT = -1;
+    if (this.explodeStart >= 0) {
+      explodeT = t - this.explodeStart;
+      if (explodeT < 0) {
+        // energy pulse: the tree lights up progressively before it dissolves
+        const k = 1 + explodeT / PRE_EXPLOSION;
+        this.tree.setBurst(k);
+        this.particles.uniforms.uPre.value = k;
+        explodeT = -1;
+      } else if (!this.released) this.release();
+    }
     this.particles.update(t, pr, explodeT);
     this.typography.update(t, pr);
     this.gift.update(t, pr);
@@ -223,28 +253,47 @@ export class ChristmasScene {
     this.composer.render(dt);
   }
 
-  /** Dynamic resolution scaling: keeps frame time near target by adjusting pixel ratio. */
-  private adaptResolution(dt: number) {
-    this.frameTimes.push(dt * 1000);
-    if (this.frameTimes.length < 45) return;
-    const avg = this.frameTimes.reduce((a, b) => a + b, 0) / this.frameTimes.length;
-    this.frameTimes.length = 0;
-    this.fps = 1000 / avg;
+  /**
+   * Runtime quality adaptation from measured frame times (not GPU names):
+   * slow -> lower pixel ratio first, then step down the quality ladder (particles,
+   * snow, bloom resolution, bloom); sustained headroom steps back up.
+   */
+  private adaptQuality(dt: number) {
+    if (!this.perf.frame(dt * 1000)) return;
+    this.fps = this.perf.snapshot.fps;
+    this.perf.snapshot.pixelRatio = this.pixelRatio;
+    this.perf.snapshot.qualityLevel = this.qualityLevel;
     const now = this.time;
     if (now - this.lastScaleChange < 1.5) return;
-    const budgetSlow = this.q.isMobile ? 36 : 19.5;
-    const budgetFast = this.q.isMobile ? 20 : 17.6;
+    const advice = this.perf.advise();
+    if (advice === 'hold') return;
     const maxPr = Math.min(window.devicePixelRatio || 1, this.q.maxPixelRatio);
     let pr = this.pixelRatio;
-    if (avg > budgetSlow && pr > this.q.minPixelRatio) pr = Math.max(this.q.minPixelRatio, pr - 0.15);
-    else if (avg < budgetFast && pr < maxPr) pr = Math.min(maxPr, pr + 0.1);
+    let level = this.qualityLevel;
+    if (advice === 'down') {
+      if (pr > this.q.minPixelRatio + 1e-3) pr = Math.max(this.q.minPixelRatio, pr - 0.15);
+      else if (level < QUALITY_LADDER.length - 1) level++;
+    } else {
+      if (level > 0) level--;
+      else if (pr < maxPr - 1e-3) pr = Math.min(maxPr, pr + 0.1);
+    }
+    if (level !== this.qualityLevel) this.setQualityLevel(level);
     if (pr !== this.pixelRatio) {
       this.pixelRatio = pr;
       this.renderer.setPixelRatio(pr);
       this.composer.setPixelRatio(pr);
       this.onResize();
-      this.lastScaleChange = now;
     }
+    this.lastScaleChange = now;
+  }
+
+  setQualityLevel(level: number) {
+    this.qualityLevel = Math.max(0, Math.min(QUALITY_LADDER.length - 1, level));
+    const L = QUALITY_LADDER[this.qualityLevel];
+    this.particles.uniforms.uKeep.value = L.particles;
+    this.snow.setFraction(L.snow);
+    this.bloom.enabled = L.bloom;
+    this.onResize();
   }
 
   // ------------------------------------------------------------------ story API
@@ -259,13 +308,36 @@ export class ChristmasScene {
     this.cam.setCharge(c);
   }
 
+  /** Starts the energy pulse; the tree dissolves PRE_EXPLOSION seconds later. */
   explode() {
-    this.explodeStart = this.time;
+    this.explodeStart = this.time + PRE_EXPLOSION;
+    this.released = false;
+    this.cam.impulse(0.18);
+    this.bloomBoost = 0.25;
+  }
+
+  /** The moment the tree turns into particles (called from the render loop). */
+  private release() {
+    this.released = true;
     this.tree.setVisible(false);
+    this.tree.setBurst(0);
+    this.particles.uniforms.uPre.value = 0;
     this.renderer.shadowMap.needsUpdate = true;
-    this.cam.impulse(1.2);
-    this.bloomBoost = 0.7;
+    this.cam.impulse(0.6); // controlled: magical, not violent
+    this.bloomBoost = 0.55;
     this.env.setRayOpacity(0.03);
+  }
+
+  /** Light burst when the clockwise gesture completes. */
+  formationBurst() {
+    this.particles.burst(this.time);
+    this.bloomBoost = Math.max(this.bloomBoost, 0.6);
+    this.cam.impulse(0.15);
+  }
+
+  /** Accumulated clockwise hand rotation (rad): particles orbit the greeting with the hand. */
+  setSwirl(angle: number) {
+    this.particles.uniforms.uSpin.value = angle;
   }
 
   get explosionTime(): number {
@@ -318,6 +390,10 @@ export class ChristmasScene {
 
   reset() {
     this.explodeStart = -1;
+    this.released = true;
+    this.tree.setBurst(0);
+    this.particles.uniforms.uPre.value = 0;
+    this.setSwirl(0);
     this.tree.setVisible(true);
     this.renderer.shadowMap.needsUpdate = true;
     this.tree.setCharge(0);

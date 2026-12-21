@@ -67,6 +67,7 @@ export class ChristmasTree {
   private lights: GlowPoints;
   private innerLights: GlowPoints;
   private star: THREE.Mesh;
+  private burst = 0;
   private starGlow: THREE.Sprite;
   private halo: THREE.Sprite;
   private warmLight: THREE.PointLight;
@@ -333,13 +334,18 @@ export class ChristmasTree {
     this.charge = v;
   }
 
+  /** Energy pulse right before the explosion: 0..1, lights the whole tree up beyond full charge. */
+  setBurst(v: number) {
+    this.burst = v;
+  }
+
   setVisible(v: boolean) {
     this.treeBody.visible = v;
     this.warmLight.visible = v;
   }
 
   update(time: number, pixelRatio: number, fog: THREE.FogExp2) {
-    const c = this.charge;
+    const c = this.charge + this.burst * this.burst * 0.9;
     const pulse = 0.5 + 0.5 * Math.sin(time * (2 + c * 10));
     this.lights.material.uniforms.uIntensity.value = 0.9 + c * 1.1 + c * pulse * 0.35;
     this.lights.material.uniforms.uTwinkle.value = 0.4 - c * 0.25;

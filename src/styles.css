@@ -11,6 +11,8 @@
   --script: 'Great Vibes', 'Brush Script MT', cursive;
   --safe-top: env(safe-area-inset-top, 0px);
   --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-left: env(safe-area-inset-left, 0px);
+  --safe-right: env(safe-area-inset-right, 0px);
 }
 
 * {
@@ -174,10 +176,11 @@ body,
 .hud-top {
   position: absolute;
   top: calc(14px + var(--safe-top));
-  left: 14px;
-  right: 14px;
+  left: calc(14px + var(--safe-left));
+  right: calc(14px + var(--safe-right));
   display: flex;
   justify-content: space-between;
+  gap: 10px;
   align-items: center;
   animation: fade-in 0.8s ease both;
 }
@@ -211,6 +214,50 @@ body,
 }
 .status-pill.pointer .dot {
   background: var(--ice);
+}
+.status-pill.duo {
+  gap: 12px;
+}
+.status-pill .seg {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+.status-pill .seg + .seg {
+  padding-left: 12px;
+  border-left: 1px solid rgba(169, 217, 255, 0.18);
+}
+.status-pill .seg .dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #6b7a90;
+  transition: background 0.3s, box-shadow 0.3s;
+}
+.seg.cam-on .dot,
+.seg.hand-tracked .dot {
+  background: #7dffb0;
+  box-shadow: 0 0 8px #7dffb0;
+}
+.seg.cam-starting .dot,
+.seg.hand-searching .dot,
+.seg.hand-recovering .dot {
+  background: var(--gold);
+  animation: pulse 1.2s ease-in-out infinite;
+}
+.seg.cam-stalled .dot {
+  background: #ff9a8a;
+  animation: pulse 0.8s ease-in-out infinite;
+}
+.perf-overlay {
+  margin: 0 auto 0 0;
+  padding: 6px 10px;
+  font: 11px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: rgba(169, 217, 255, 0.9);
+  background: rgba(7, 19, 41, 0.55);
+  border-radius: 8px;
+  white-space: pre;
+  pointer-events: none;
 }
 .hud-actions {
   display: flex;
@@ -305,8 +352,12 @@ body,
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 12px;
-  padding: 0 16px;
+  gap: 10px;
+  padding: 0 calc(16px + var(--safe-right)) 0 calc(16px + var(--safe-left));
+  pointer-events: none;
+}
+.hud-bottom > * {
+  pointer-events: auto;
 }
 .instruction {
   display: flex;
@@ -377,9 +428,26 @@ body,
   text-align: right;
 }
 
-.rotation-ring {
-  width: 58px;
-  height: 58px;
+/* clockwise circle progress */
+.circle-progress {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 6px 16px 6px 6px;
+  border-radius: 999px;
+  background: rgba(7, 19, 41, 0.28);
+  border: 1px solid rgba(169, 217, 255, 0.12);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  transition: opacity 0.3s, border-color 0.3s;
+}
+.circle-progress svg {
+  width: 64px;
+  height: 64px;
+  overflow: visible;
+}
+.circle-progress.idle {
+  opacity: 0.6;
 }
 .ring-track {
   fill: none;
@@ -389,9 +457,10 @@ body,
 .ring-fill {
   fill: none;
   stroke: var(--gold);
-  stroke-width: 3;
+  stroke-width: 3.5;
   stroke-linecap: round;
   filter: drop-shadow(0 0 4px var(--gold));
+  transition: stroke 0.25s;
 }
 .ring-arrow {
   fill: none;
@@ -399,19 +468,142 @@ body,
   stroke-width: 2;
   stroke-linecap: round;
 }
+.ring-dot {
+  fill: var(--warm);
+  filter: drop-shadow(0 0 4px var(--gold));
+  transition: transform 0.15s;
+  transform-box: fill-box;
+  transform-origin: center;
+}
+.ring-glyph {
+  fill: none;
+  stroke: rgba(169, 217, 255, 0.45);
+  stroke-width: 1.6;
+  stroke-linecap: round;
+}
+.circle-progress.accepted .ring-dot {
+  transform: scale(1.8);
+}
+.circle-progress.accepted {
+  border-color: rgba(255, 215, 138, 0.35);
+}
+.circle-progress.ccw .ring-fill,
+.circle-progress.ccw .ring-arrow {
+  stroke: #ff9a8a;
+}
+.circle-progress.ccw {
+  border-color: rgba(255, 154, 138, 0.35);
+}
+.circle-hint {
+  min-width: 9ch;
+  font-size: 15px;
+  letter-spacing: 0.04em;
+  font-variant-numeric: tabular-nums;
+  color: var(--warm);
+}
+.circle-progress.ccw .circle-hint {
+  color: #ffc2b8;
+}
 
+/* swipe up meter */
+.swipe-meter {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 46px;
+}
+.swipe-track {
+  position: relative;
+  width: 6px;
+  height: 100%;
+  border-radius: 999px;
+  overflow: hidden;
+  background: rgba(169, 217, 255, 0.14);
+}
+.swipe-fill {
+  position: absolute;
+  inset: 0;
+  transform-origin: bottom center;
+  transform: scaleY(0);
+  background: linear-gradient(0deg, #a9d9ff, #ffd78a);
+  box-shadow: 0 0 12px #ffd78a;
+}
+.swipe-arrow {
+  width: 26px;
+  height: 26px;
+  fill: none;
+  stroke: var(--gold);
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  animation: nudge-up 1.6s ease-in-out infinite;
+}
+@keyframes nudge-up {
+  50% {
+    transform: translateY(-5px);
+  }
+}
+
+/* finger extension feedback */
+.hand-feedback {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  opacity: 0.55;
+  transition: opacity 0.3s;
+}
+.hand-feedback.present {
+  opacity: 1;
+}
+.fingers {
+  display: flex;
+  align-items: flex-end;
+  gap: 3px;
+  height: 18px;
+}
+.finger {
+  position: relative;
+  width: 4px;
+  height: 100%;
+  border-radius: 2px;
+  overflow: hidden;
+  background: rgba(169, 217, 255, 0.14);
+}
+.finger:nth-child(1) {
+  height: 70%;
+}
+.finger:nth-child(5) {
+  height: 80%;
+}
+.finger-fill {
+  position: absolute;
+  inset: 0;
+  transform-origin: bottom center;
+  transform: scaleY(0.15);
+  background: rgba(169, 217, 255, 0.6);
+  transition: background 0.2s;
+}
+.finger-fill.on {
+  background: var(--gold);
+  box-shadow: 0 0 6px var(--gold);
+}
+.pose-label,
 .gesture-chip {
   font-size: 13px;
   letter-spacing: 0.12em;
   text-transform: uppercase;
   color: rgba(169, 217, 255, 0.85);
 }
+.hand-feedback.pose-fist .pose-label,
+.hand-feedback.pose-open .pose-label {
+  color: var(--gold);
+}
 
 /* ------------------------------------------------------------------ preview */
 
 .preview {
   position: absolute;
-  right: 14px;
+  right: calc(14px + var(--safe-right));
   bottom: calc(110px + var(--safe-bottom));
   width: clamp(120px, 20vw, 220px);
   aspect-ratio: 4 / 3;
@@ -560,9 +752,29 @@ body,
   .preview {
     top: calc(62px + var(--safe-top));
     bottom: auto;
-    right: 12px;
-    width: 104px;
+    right: calc(12px + var(--safe-right));
+    width: 92px;
     aspect-ratio: 3 / 4;
+    border-radius: 12px;
+  }
+  .circle-progress svg {
+    width: 54px;
+    height: 54px;
+  }
+  .circle-hint {
+    font-size: 14px;
+  }
+  .status-pill.duo {
+    gap: 9px;
+    padding: 6px 11px 6px 9px;
+  }
+  .status-pill .seg + .seg {
+    padding-left: 9px;
+  }
+  .perf-overlay {
+    position: absolute;
+    top: 46px;
+    left: 0;
   }
 }
 
