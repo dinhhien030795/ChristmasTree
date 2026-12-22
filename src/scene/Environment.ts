@@ -473,7 +473,8 @@ export class Environment {
       uniforms: { uColor: { value: horizon.clone().lerp(new THREE.Color('#2a4778'), 0.4) } },
       vertexShader: /* glsl */ `varying float vY; void main(){ vY = uv.y; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
       fragmentShader: /* glsl */ `uniform vec3 uColor; varying float vY;
-        void main(){ float a = pow(1.0 - vY, 2.2) * 0.55; gl_FragColor = vec4(uColor, a); }`,
+        // max(): with MSAA the varying is extrapolated past the rim, and pow() of a negative number is NaN
+        void main(){ float a = pow(max(0.0, 1.0 - vY), 2.2) * 0.55; gl_FragColor = vec4(uColor, a); }`,
     });
     const haze = new THREE.Mesh(new THREE.CylinderGeometry(228, 228, 34, 48, 1, true), hazeMat);
     haze.position.y = 17 + 4;

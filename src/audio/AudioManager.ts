@@ -39,6 +39,14 @@ function saveVolumes(v: Volumes) {
   }
 }
 
+export type Duck = 'none' | 'narration' | 'listening';
+/** Music / effects multipliers while Santa speaks or the microphone listens. */
+export const DUCK: Record<Duck, { music: number; sfx: number }> = {
+  none: { music: 1, sfx: 1 },
+  narration: { music: 0.3, sfx: 1 },
+  listening: { music: 0.08, sfx: 0.3 },
+};
+
 /** Level of each instrument (0..1) and the overall music level for a story stage. */
 interface StageMix {
   piano: number;
@@ -69,8 +77,12 @@ export function stageMix(s: ExperienceState): StageMix {
       return { piano: 0.85, celesta: 0.9, strings: 1, music: 0.95, wind: 0.3 };
     case 'OPENING_GIFT':
     case 'SHOWING_FIRST_RIDDLE':
+    case 'READING_FIRST_RIDDLE':
+    case 'LISTENING_FIRST_ANSWER':
       return { piano: 0.9, celesta: 1, strings: 1, music: 1, wind: 0.25 };
-    case 'WAITING_FOR_WHEEL':
+    case 'WAITING_FOR_WHEEL_HAND':
+    case 'CHARGING_WHEEL':
+    case 'WAITING_FOR_SPIN_RELEASE':
     case 'SPINNING_WHEEL':
     case 'SHOWING_SONG_PRIZE':
       return { piano: 0.8, celesta: 0.9, strings: 0.7, music: 0.75, wind: 0.2 };
@@ -78,6 +90,8 @@ export function stageMix(s: ExperienceState): StageMix {
     case 'PLAYING_TROLL_SONG':
     case 'REVEALING_TROLL':
     case 'SHOWING_FINAL_RIDDLE':
+    case 'READING_FINAL_RIDDLE':
+    case 'LISTENING_FINAL_ANSWER':
     case 'TREASURE_HUNT_READY':
       return { piano: 0, celesta: 0, strings: 0, music: 0, wind: 0.12 };
     default:
@@ -88,7 +102,8 @@ export function stageMix(s: ExperienceState): StageMix {
 export class AudioManager {
   private ctx: AudioContext | null = null;
   private master!: GainNode;
-  private music!: GainNode; // user volume x stage level
+  private music!: GainNode; // user volume x stage level x duck
+  private duck: Duck = 'none';
   private sfx!: GainNode;
   private piano!: GainNode;
   private celesta!: GainNode;
@@ -191,6 +206,69 @@ export class AudioManager {
     this.applyMix(0.08);
   }
 
+  /**
+   * Audio priority under the score: Santa's voice ducks the music, listening to the microphone
+   * ducks it further and quietens effects (speech synthesis itself plays outside Web Audio).
+   */
+  setDuck(d: Duck) {
+    if (d === this.duck) return;
+    this.duck = d;
+    this.applyMix(0.25);
+  }
+
+  private clips = new Map<string, Promise<AudioBuffer>>();
+
+  /**
+   * Plays a recorded line beside the music and effects buses, so ducking never touches it.
+   * Returns a stop function, or null when audio has not been started. `onEnd(false)` = could not play.
+   */
+  playClip(url: string, onEnd: (ok: boolean) => void): (() => void) | null {
+    const ctx = this.ctx;
+    if (!ctx) return null;
+    let src: AudioBufferSourceNode | null = null;
+    let over = false;
+    const finish = (ok: boolean) => {
+      if (over) return;
+      over = true;
+      onEnd(ok);
+    };
+    if (ctx.state === 'suspended' && !document.hidden) ctx.resume().catch(() => {});
+    this.loadClip(url).then(
+      (buffer) => {
+        if (over) return;
+        src = ctx.createBufferSource();
+        src.buffer = buffer;
+        src.onended = () => finish(true);
+        src.connect(this.master); // SOUND OFF silences it too
+        src.start();
+      },
+      () => finish(false),
+    );
+    return () => {
+      over = true;
+      if (src) {
+        src.onended = null;
+        src.stop();
+        src.disconnect();
+      }
+    };
+  }
+
+  /** Fetches and decodes a clip once; a failure is forgotten so the next try can succeed. */
+  loadClip(url: string): Promise<AudioBuffer> {
+    const ctx = this.ctx;
+    if (!ctx) return Promise.reject(new Error('audio not started'));
+    let p = this.clips.get(url);
+    if (!p) {
+      p = fetch(url)
+        .then((r) => (r.ok ? r.arrayBuffer() : Promise.reject(new Error(`clip ${r.status}`))))
+        .then((b) => ctx.decodeAudioData(b));
+      this.clips.set(url, p);
+      p.catch(() => this.clips.delete(url));
+    }
+    return p;
+  }
+
   /** Follows the story: the score's instruments fade in and out with the stage. */
   setStage(s: ExperienceState) {
     this.stage = s;
@@ -206,8 +284,8 @@ export class AudioManager {
       p.cancelScheduledValues(t);
       p.setTargetAtTime(v, t, tau);
     };
-    to(this.music.gain, MUSIC_LEVEL * this.volumes.music * m.music);
-    to(this.sfx.gain, SFX_LEVEL * this.volumes.sfx);
+    to(this.music.gain, MUSIC_LEVEL * this.volumes.music * m.music * DUCK[this.duck].music);
+    to(this.sfx.gain, SFX_LEVEL * this.volumes.sfx * DUCK[this.duck].sfx);
     to(this.piano.gain, m.piano);
     to(this.celesta.gain, m.celesta);
     to(this.strings.gain, m.strings);
@@ -616,6 +694,51 @@ export class AudioManager {
       o.start(when);
       o.stop(when + 0.04);
     }
+  }
+
+  /** Santa's Magic Spin released: a quick rising glass sweep over a warm chord (short, no boom). */
+  wheelRelease() {
+    const ctx = this.ctx;
+    if (!ctx) return;
+    const t = ctx.currentTime;
+    this.stringChord([freq('G3'), freq('D4'), freq('B4')], t, 1.4, 0.022, this.sfx);
+    ['G5', 'B5', 'D6', 'G6', 'B6'].forEach((n, i) => this.bell(freq(n), t + i * 0.045, 0.03, 0.9, this.sfx, 'glass'));
+  }
+
+  /** The hand is confirmed at the wheel: one soft chime. */
+  wheelArmed() {
+    const ctx = this.ctx;
+    if (!ctx) return;
+    this.bell(freq('E6'), ctx.currentTime, 0.03, 1.1, this.sfx, 'celesta');
+  }
+
+  /** A riddle is about to be read: one soft, low notification bell. */
+  riddleBell() {
+    const ctx = this.ctx;
+    if (!ctx) return;
+    const t = ctx.currentTime;
+    this.bell(freq('A5'), t, 0.045, 2.4, this.sfx, 'glass');
+    this.bell(freq('E6'), t + 0.16, 0.025, 1.8, this.sfx, 'glass');
+  }
+
+  /** "That's right!": a warm rising third and a sparkle. */
+  riddleRight() {
+    const ctx = this.ctx;
+    if (!ctx) return;
+    const t = ctx.currentTime;
+    this.bell(freq('C6'), t, 0.05, 1.6, this.sfx, 'celesta');
+    this.bell(freq('E6'), t + 0.12, 0.05, 1.6, this.sfx, 'celesta');
+    this.bell(freq('G6'), t + 0.24, 0.045, 2.0, this.sfx, 'celesta');
+    this.later(() => this.sparkle(4), 380);
+  }
+
+  /** "Not quite": two soft falling notes, kind rather than a buzzer. */
+  riddleWrong() {
+    const ctx = this.ctx;
+    if (!ctx) return;
+    const t = ctx.currentTime;
+    this.bell(freq('E5'), t, 0.035, 0.9, this.sfx, 'celesta');
+    this.bell(freq('C5'), t + 0.16, 0.035, 1.1, this.sfx, 'celesta');
   }
 
   /** The wheel stops: a clear bell and a little shimmer. */

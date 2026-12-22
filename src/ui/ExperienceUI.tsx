@@ -50,6 +50,7 @@ export function ExperienceUI({ exp }: { exp: Experience }) {
   return (
     <div className={`ui-layer ${CINEMATIC.includes(ui.phase) ? 'cinematic' : ''} ${isSurprise(ui.phase) ? 'surprise' : ''}`}>
       {!inStory && <IntroScreen exp={exp} ui={ui} />}
+      {ui.graphics !== 'ok' && <GraphicsNotice failed={ui.graphics === 'failed'} />}
 
       {inStory && (
         <>
@@ -109,6 +110,25 @@ export function ExperienceUI({ exp }: { exp: Experience }) {
           {isSurprise(ui.phase) && <SurpriseLayer exp={exp} ui={ui} />}
         </>
       )}
+    </div>
+  );
+}
+
+/** The browser lost the WebGL context: never leave the visitor in front of an empty blue page. */
+function GraphicsNotice({ failed }: { failed: boolean }) {
+  if (!failed) {
+    return (
+      <div className="graphics-notice" role="status">
+        Bringing the magic back…
+      </div>
+    );
+  }
+  return (
+    <div className="graphics-notice failed" role="alert">
+      <p>Your browser stopped drawing the 3D scene. Close a few heavy tabs, make sure hardware acceleration is on, then reload.</p>
+      <button className="primary-btn" onClick={() => location.reload()}>
+        <Icon name="replay" /> Reload in light mode
+      </button>
     </div>
   );
 }
@@ -491,7 +511,8 @@ function PerfOverlay({ exp }: { exp: Experience }) {
         `${p.fps.toFixed(0)} fps · ${p.frameMs.toFixed(1)} ms (p95 ${p.frameP95.toFixed(1)})\n` +
         `detect ${p.detectHz.toFixed(0)} Hz · ${p.detectMs.toFixed(1)} ms · ${p.delegate}\n` +
         `track lat ${p.trackingLatency.toFixed(0)} ms · gesture ${p.gestureLatency.toFixed(0)} ms\n` +
-        `quality L${p.qualityLevel} · pr ${p.pixelRatio.toFixed(2)} · ${exp.quality.tier} ${exp.quality.magicParticles / 1000}k`;
+        `quality L${p.qualityLevel} · pr ${p.pixelRatio.toFixed(2)} · ${exp.quality.tier} ${exp.quality.magicParticles / 1000}k\n` +
+        `picture ${exp.scene.pictureStatus}\n${exp.scene.gpuName.slice(0, 60)}`;
     }, 500);
     return () => clearInterval(t);
   }, [exp]);

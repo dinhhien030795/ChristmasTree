@@ -263,7 +263,7 @@ export class ChristmasTypography {
           '#include <emissivemap_fragment>',
           `#include <emissivemap_fragment>
            vec3 Vd = normalize(vViewPosition);
-           float fres = pow(1.0 - abs(dot(normalize(vNormal), -Vd)), 2.5);
+           float fres = pow(max(0.0, 1.0 - abs(dot(normalize(vNormal), -Vd))), 2.5);
            float under = smoothstep(0.2, -0.8, vWN.y);
            float shimmer = 0.75 + 0.25 * sin(uTime * 1.6 + vObjPos.x * 1.7);
            vec3 cell = floor(vObjPos * 55.0);

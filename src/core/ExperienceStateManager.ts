@@ -19,14 +19,20 @@ export type ExperienceState =
   | 'REVEALING_GIFT'
   | 'WAITING_FOR_GIFT_OPEN'
   | 'OPENING_GIFT'
-  // V5 "Santa's surprise": DOM overlays after the gift has opened (no hand gestures needed)
-  | 'SHOWING_FIRST_RIDDLE'
-  | 'WAITING_FOR_WHEEL'
+  // V5 "Santa's surprise": DOM overlays after the gift has opened (buttons, voice; the wheel can also be spun by hand)
+  | 'SHOWING_FIRST_RIDDLE' //   card shown, answer controls ready (V5.1)
+  | 'READING_FIRST_RIDDLE' //   Santa's voice reads it, line by line
+  | 'LISTENING_FIRST_ANSWER' // microphone on, only after ANSWER BY VOICE
+  | 'WAITING_FOR_WHEEL_HAND' // V5.1: show an open hand (or press SPIN WITH TOUCH)
+  | 'CHARGING_WHEEL' //         fist held: the golden ring fills (1.5 s)
+  | 'WAITING_FOR_SPIN_RELEASE' // charged: open the hand to release the spin
   | 'SPINNING_WHEEL'
   | 'SHOWING_SONG_PRIZE'
   | 'PLAYING_TROLL_SONG'
   | 'REVEALING_TROLL'
   | 'SHOWING_FINAL_RIDDLE'
+  | 'READING_FINAL_RIDDLE'
+  | 'LISTENING_FINAL_ANSWER'
   | 'TREASURE_HUNT_READY';
 
 export type ExperienceEvent =
@@ -44,8 +50,15 @@ export type ExperienceEvent =
   | 'GIFT_REVEALED' //       gift reveal animation finished
   | 'OPEN_GIFT' //           open palm held still (or tap)
   | 'GIFT_OPENED' //         unwrap animation finished
-  | 'CONTINUE_RIDDLE' //     first riddle read (CONTINUE)
-  | 'SPIN' //                SPIN pressed (accepted once per round)
+  | 'READ_RIDDLE' //         narration starts (after the card's entrance, READ ALOUD or REPLAY)
+  | 'NARRATION_DONE' //      narration finished, paused-and-stopped, or muted
+  | 'LISTEN' //              ANSWER BY VOICE pressed
+  | 'LISTEN_END' //          recognition finished (answer, no speech, error or cancel)
+  | 'CONTINUE_RIDDLE' //     first riddle solved (or answer revealed, then CONTINUE)
+  | 'WHEEL_CHARGE_START' //  confirmed open hand, then a stable fist, at the wheel
+  | 'WHEEL_CHARGE_CANCELLED' // fist released early and the ring drained
+  | 'WHEEL_CHARGED' //       the ring is full
+  | 'SPIN' //                spin released (open hand after the charge, or SPIN WITH TOUCH); once per round
   | 'SPIN_COMPLETE' //       the wheel has come to rest
   | 'PLAY_SONG' //           PLAY MY PRIZE pressed (a user gesture, so audio may start)
   | 'AUDIO_ENDED' //         the song's real 'ended' event
@@ -68,13 +81,19 @@ const FLOW: Record<ExperienceState, Partial<Record<ExperienceEvent, ExperienceSt
   REVEALING_GIFT: { GIFT_REVEALED: 'WAITING_FOR_GIFT_OPEN' },
   WAITING_FOR_GIFT_OPEN: { OPEN_GIFT: 'OPENING_GIFT' },
   OPENING_GIFT: { GIFT_OPENED: 'SHOWING_FIRST_RIDDLE' },
-  SHOWING_FIRST_RIDDLE: { CONTINUE_RIDDLE: 'WAITING_FOR_WHEEL' },
-  WAITING_FOR_WHEEL: { SPIN: 'SPINNING_WHEEL' },
+  SHOWING_FIRST_RIDDLE: { READ_RIDDLE: 'READING_FIRST_RIDDLE', LISTEN: 'LISTENING_FIRST_ANSWER', CONTINUE_RIDDLE: 'WAITING_FOR_WHEEL_HAND' },
+  READING_FIRST_RIDDLE: { NARRATION_DONE: 'SHOWING_FIRST_RIDDLE', LISTEN: 'LISTENING_FIRST_ANSWER', CONTINUE_RIDDLE: 'WAITING_FOR_WHEEL_HAND' },
+  LISTENING_FIRST_ANSWER: { LISTEN_END: 'SHOWING_FIRST_RIDDLE', READ_RIDDLE: 'READING_FIRST_RIDDLE', CONTINUE_RIDDLE: 'WAITING_FOR_WHEEL_HAND' },
+  WAITING_FOR_WHEEL_HAND: { WHEEL_CHARGE_START: 'CHARGING_WHEEL', SPIN: 'SPINNING_WHEEL' },
+  CHARGING_WHEEL: { WHEEL_CHARGED: 'WAITING_FOR_SPIN_RELEASE', WHEEL_CHARGE_CANCELLED: 'WAITING_FOR_WHEEL_HAND', SPIN: 'SPINNING_WHEEL' },
+  WAITING_FOR_SPIN_RELEASE: { SPIN: 'SPINNING_WHEEL' },
   SPINNING_WHEEL: { SPIN_COMPLETE: 'SHOWING_SONG_PRIZE' },
   SHOWING_SONG_PRIZE: { PLAY_SONG: 'PLAYING_TROLL_SONG', SKIP_SONG: 'REVEALING_TROLL' },
   PLAYING_TROLL_SONG: { AUDIO_ENDED: 'REVEALING_TROLL', SKIP_SONG: 'REVEALING_TROLL' },
   REVEALING_TROLL: { CONTINUE_TO_CLUE: 'SHOWING_FINAL_RIDDLE' },
-  SHOWING_FINAL_RIDDLE: { START_TREASURE_HUNT: 'TREASURE_HUNT_READY' },
+  SHOWING_FINAL_RIDDLE: { READ_RIDDLE: 'READING_FINAL_RIDDLE', LISTEN: 'LISTENING_FINAL_ANSWER', START_TREASURE_HUNT: 'TREASURE_HUNT_READY' },
+  READING_FINAL_RIDDLE: { NARRATION_DONE: 'SHOWING_FINAL_RIDDLE', LISTEN: 'LISTENING_FINAL_ANSWER', START_TREASURE_HUNT: 'TREASURE_HUNT_READY' },
+  LISTENING_FINAL_ANSWER: { LISTEN_END: 'SHOWING_FINAL_RIDDLE', READ_RIDDLE: 'READING_FINAL_RIDDLE', START_TREASURE_HUNT: 'TREASURE_HUNT_READY' },
   TREASURE_HUNT_READY: {},
 };
 
@@ -147,12 +166,18 @@ export const STATE_ORDER: ExperienceState[] = [
   'WAITING_FOR_GIFT_OPEN',
   'OPENING_GIFT',
   'SHOWING_FIRST_RIDDLE',
-  'WAITING_FOR_WHEEL',
+  'READING_FIRST_RIDDLE',
+  'LISTENING_FIRST_ANSWER',
+  'WAITING_FOR_WHEEL_HAND',
+  'CHARGING_WHEEL',
+  'WAITING_FOR_SPIN_RELEASE',
   'SPINNING_WHEEL',
   'SHOWING_SONG_PRIZE',
   'PLAYING_TROLL_SONG',
   'REVEALING_TROLL',
   'SHOWING_FINAL_RIDDLE',
+  'READING_FINAL_RIDDLE',
+  'LISTENING_FINAL_ANSWER',
   'TREASURE_HUNT_READY',
 ];
 
@@ -160,6 +185,20 @@ export const STATE_ORDER: ExperienceState[] = [
 export const SURPRISE_STATES: readonly ExperienceState[] = STATE_ORDER.slice(STATE_ORDER.indexOf('SHOWING_FIRST_RIDDLE'));
 export function isSurprise(s: ExperienceState): boolean {
   return SURPRISE_STATES.includes(s);
+}
+
+/** The wheel states in which the hand can charge and release a spin (and SPIN WITH TOUCH works). */
+export const WHEEL_HAND_STATES: readonly ExperienceState[] = ['WAITING_FOR_WHEEL_HAND', 'CHARGING_WHEEL', 'WAITING_FOR_SPIN_RELEASE'];
+export function isWheelHand(s: ExperienceState): boolean {
+  return WHEEL_HAND_STATES.includes(s);
+}
+
+/** Which riddle a state belongs to, if any. */
+export type RiddleId = 'first' | 'final';
+export function riddleOf(s: ExperienceState): RiddleId | null {
+  if (s === 'SHOWING_FIRST_RIDDLE' || s === 'READING_FIRST_RIDDLE' || s === 'LISTENING_FIRST_ANSWER') return 'first';
+  if (s === 'SHOWING_FINAL_RIDDLE' || s === 'READING_FINAL_RIDDLE' || s === 'LISTENING_FINAL_ANSWER') return 'final';
+  return null;
 }
 
 export function stateIndex(s: ExperienceState): number {

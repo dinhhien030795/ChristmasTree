@@ -1,11 +1,12 @@
 import { describe, expect, it } from 'vitest';
+import { WheelGesture } from '../surprise/wheelGesture';
 import { GiftOpenHold } from '../core/giftHold';
 import { ExperienceStateManager, gestureToEvent, STATE_ORDER, type ExperienceEvent, type ExperienceState, type GestureName } from '../core/ExperienceStateManager';
 import { GestureRecognizer } from '../tracking/GestureRecognizer';
 import { realFrames } from './replay';
 
-const HAPPY: ExperienceEvent[] = ['START', 'CAMERA_READY', 'FIST_DETECTED', 'CHARGE_COMPLETE', 'OPEN_PALM', 'EXPLOSION_COMPLETE', 'CLOCKWISE_ROTATION', 'FORMATION_COMPLETE', 'SWIPE_UP', 'GIFT_REVEALED', 'OPEN_GIFT', 'GIFT_OPENED', 'CONTINUE_RIDDLE', 'SPIN', 'SPIN_COMPLETE', 'PLAY_SONG', 'AUDIO_ENDED', 'CONTINUE_TO_CLUE', 'START_TREASURE_HUNT'];
-const SURPRISE_EVENTS: ExperienceEvent[] = ['CONTINUE_RIDDLE', 'SPIN', 'SPIN_COMPLETE', 'PLAY_SONG', 'AUDIO_ENDED', 'SKIP_SONG', 'CONTINUE_TO_CLUE', 'START_TREASURE_HUNT'];
+const HAPPY: ExperienceEvent[] = ['START', 'CAMERA_READY', 'FIST_DETECTED', 'CHARGE_COMPLETE', 'OPEN_PALM', 'EXPLOSION_COMPLETE', 'CLOCKWISE_ROTATION', 'FORMATION_COMPLETE', 'SWIPE_UP', 'GIFT_REVEALED', 'OPEN_GIFT', 'GIFT_OPENED', 'READ_RIDDLE', 'LISTEN', 'CONTINUE_RIDDLE', 'WHEEL_CHARGE_START', 'WHEEL_CHARGED', 'SPIN', 'SPIN_COMPLETE', 'PLAY_SONG', 'AUDIO_ENDED', 'CONTINUE_TO_CLUE', 'READ_RIDDLE', 'LISTEN', 'START_TREASURE_HUNT'];
+const SURPRISE_EVENTS: ExperienceEvent[] = ['READ_RIDDLE', 'NARRATION_DONE', 'LISTEN', 'LISTEN_END', 'CONTINUE_RIDDLE', 'WHEEL_CHARGE_START', 'WHEEL_CHARGE_CANCELLED', 'WHEEL_CHARGED', 'SPIN', 'SPIN_COMPLETE', 'PLAY_SONG', 'AUDIO_ENDED', 'SKIP_SONG', 'CONTINUE_TO_CLUE', 'START_TREASURE_HUNT'];
 
 /** A state machine driven to `target` along the happy path. */
 function at(target: ExperienceState): ExperienceStateManager {
@@ -100,14 +101,21 @@ describe('Santa’s surprise (after the gift)', () => {
 
   it('accepts each button only in its own stage (no skipping ahead)', () => {
     const owner: Record<string, ExperienceState[]> = {
-      CONTINUE_RIDDLE: ['SHOWING_FIRST_RIDDLE'],
-      SPIN: ['WAITING_FOR_WHEEL'],
+      READ_RIDDLE: ['SHOWING_FIRST_RIDDLE', 'LISTENING_FIRST_ANSWER', 'SHOWING_FINAL_RIDDLE', 'LISTENING_FINAL_ANSWER'],
+      NARRATION_DONE: ['READING_FIRST_RIDDLE', 'READING_FINAL_RIDDLE'],
+      LISTEN: ['SHOWING_FIRST_RIDDLE', 'READING_FIRST_RIDDLE', 'SHOWING_FINAL_RIDDLE', 'READING_FINAL_RIDDLE'],
+      LISTEN_END: ['LISTENING_FIRST_ANSWER', 'LISTENING_FINAL_ANSWER'],
+      CONTINUE_RIDDLE: ['SHOWING_FIRST_RIDDLE', 'READING_FIRST_RIDDLE', 'LISTENING_FIRST_ANSWER'],
+      WHEEL_CHARGE_START: ['WAITING_FOR_WHEEL_HAND'],
+      WHEEL_CHARGE_CANCELLED: ['CHARGING_WHEEL'],
+      WHEEL_CHARGED: ['CHARGING_WHEEL'],
+      SPIN: ['WAITING_FOR_WHEEL_HAND', 'CHARGING_WHEEL', 'WAITING_FOR_SPIN_RELEASE'],
       SPIN_COMPLETE: ['SPINNING_WHEEL'],
       PLAY_SONG: ['SHOWING_SONG_PRIZE'],
       AUDIO_ENDED: ['PLAYING_TROLL_SONG'],
       SKIP_SONG: ['SHOWING_SONG_PRIZE', 'PLAYING_TROLL_SONG'],
       CONTINUE_TO_CLUE: ['REVEALING_TROLL'],
-      START_TREASURE_HUNT: ['SHOWING_FINAL_RIDDLE'],
+      START_TREASURE_HUNT: ['SHOWING_FINAL_RIDDLE', 'READING_FINAL_RIDDLE', 'LISTENING_FINAL_ANSWER'],
     };
     for (const state of STATE_ORDER) {
       for (const [ev, homes] of Object.entries(owner)) {
@@ -117,7 +125,7 @@ describe('Santa’s surprise (after the gift)', () => {
   });
 
   it('spins once: a second SPIN (double click) is rejected and the prize comes once', () => {
-    const m = at('WAITING_FOR_WHEEL');
+    const m = at('WAITING_FOR_WHEEL_HAND');
     const seen: string[] = [];
     m.onTransition((to) => seen.push(to));
     expect(m.dispatch('SPIN')).toBe(true);
@@ -126,6 +134,25 @@ describe('Santa’s surprise (after the gift)', () => {
     expect(m.dispatch('SPIN_COMPLETE')).toBe(false);
     expect(m.dispatch('SPIN')).toBe(false);
     expect(seen).toEqual(['SPINNING_WHEEL', 'SHOWING_SONG_PRIZE']);
+  });
+
+  it('the hand charges, may cancel back, and releases one spin; touch can spin at any wheel step', () => {
+    const m = at('WAITING_FOR_WHEEL_HAND');
+    expect(m.dispatch('WHEEL_CHARGED')).toBe(false); // must charge first
+    expect(m.dispatch('WHEEL_CHARGE_START')).toBe(true);
+    expect(m.dispatch('WHEEL_CHARGE_START')).toBe(false);
+    expect(m.dispatch('WHEEL_CHARGE_CANCELLED')).toBe(true);
+    expect(m.state).toBe('WAITING_FOR_WHEEL_HAND');
+    m.dispatch('WHEEL_CHARGE_START');
+    expect(m.dispatch('WHEEL_CHARGED')).toBe(true);
+    expect(m.dispatch('WHEEL_CHARGE_CANCELLED')).toBe(false); // a full ring is kept
+    expect(m.dispatch('SPIN')).toBe(true);
+    expect(m.dispatch('SPIN')).toBe(false);
+    for (const s of ['WAITING_FOR_WHEEL_HAND', 'CHARGING_WHEEL', 'WAITING_FOR_SPIN_RELEASE'] as const) {
+      const t = at(s);
+      expect(t.dispatch('SPIN'), s).toBe(true);
+      expect(t.state).toBe('SPINNING_WHEEL');
+    }
   });
 
   it('the song stage ends only on AUDIO_ENDED or a confirmed skip', () => {
@@ -274,5 +301,39 @@ describe('full story from real MediaPipe landmarks', () => {
     play('circle_cw');
     play('swipe_up_exit');
     expect(m.state).toBe('SHOWING_FIRST_RIDDLE');
+
+    // Santa's Magic Spin from the same real recordings: open palm, fist, open palm
+    m.dispatch('CONTINUE_RIDDLE');
+    const wheel = new WheelGesture();
+    const events: string[] = [];
+    const playWheel = (name: string) => {
+      const { aspect, frames } = realFrames(name);
+      const t0 = frames[0].t;
+      for (const f of frames) {
+        const t = clock + (f.t - t0);
+        const sn = g.update(f.lm, t, aspect, f.score);
+        const pose = sn.pose === 'open' ? 'open' : sn.pose === 'fist' ? 'fist' : 'other';
+        const ev = wheel.update(33, { present: sn.handPresent && sn.tracking === 'tracking', pose });
+        if (ev) events.push(ev);
+        if (ev === 'chargeStart') m.dispatch('WHEEL_CHARGE_START');
+        if (ev === 'chargeCancel') m.dispatch('WHEEL_CHARGE_CANCELLED');
+        if (ev === 'charged') m.dispatch('WHEEL_CHARGED');
+        if (ev === 'release') m.dispatch('SPIN');
+      }
+      clock += frames[frames.length - 1].t - t0 + 33;
+    };
+    playWheel('fist_static'); // a fist before showing the hand does nothing
+    expect(m.state).toBe('WAITING_FOR_WHEEL_HAND');
+    playWheel('open_static');
+    expect(wheel.step).toBe('armed');
+    playWheel('fist_static');
+    expect(['CHARGING_WHEEL', 'WAITING_FOR_SPIN_RELEASE']).toContain(m.state);
+    while (m.state === 'CHARGING_WHEEL') playWheel('fist_static');
+    expect(m.state).toBe('WAITING_FOR_SPIN_RELEASE');
+    playWheel('open_static');
+    expect(m.state).toBe('SPINNING_WHEEL');
+    playWheel('fist_then_open'); // nothing more once released
+    expect(events.filter((e) => e === 'release')).toHaveLength(1);
+    expect(m.state).toBe('SPINNING_WHEEL');
   });
 });

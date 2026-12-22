@@ -8,11 +8,11 @@ import { PointerGestureInput } from '../tracking/PointerGestureInput';
 import { GiftOpenHold } from './giftHold';
 import { handFraming, type FramingHint } from '../tracking/handFraming';
 import { SurpriseController } from '../surprise/SurpriseController';
-import { ExperienceStateManager, isSurprise, gestureToEvent, stateIndex, type ExperienceState } from './ExperienceStateManager';
+import { ExperienceStateManager, isSurprise, isWheelHand, gestureToEvent, stateIndex, type ExperienceState } from './ExperienceStateManager';
 import { clamp, damp, easeInOutCubic } from './math';
 import type { PerfSnapshot } from './PerformanceMonitor';
 import { initialGift, saveLocalGift, type GiftConfig, type GiftText } from './giftConfig';
-import { detectQuality, type QualitySettings } from './quality';
+import { detectQuality, rememberSafeGraphics, type QualitySettings } from './quality';
 import { Store } from './store';
 
 export type CameraStatus = 'off' | 'starting' | 'live' | 'stalled' | 'unavailable';
@@ -34,6 +34,7 @@ export interface UIState {
   previewOn: boolean;
   quality: string;
   debug: boolean;
+  graphics: 'ok' | 'recovering' | 'failed'; // WebGL context health
 }
 
 /** Live high-frequency values read by the UI in its own rAF (no React re-render). */
@@ -52,6 +53,20 @@ export interface LiveValues {
   perf: PerfSnapshot;
 }
 
+/** How often a lost WebGL context is replaced before giving up, and the pause before each try. */
+const MAX_REBUILDS = 3;
+const REBUILD_DELAY_MS = 400;
+const wait = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+const untilVisible = () =>
+  new Promise<void>((r) => {
+    if (!document.hidden) return r();
+    const check = () => {
+      if (document.hidden) return;
+      document.removeEventListener('visibilitychange', check);
+      r();
+    };
+    document.addEventListener('visibilitychange', check);
+  });
 const CHARGE_SECONDS = 2.8;
 const DISCHARGE_SECONDS = 1.6;
 const EXPLOSION_SECONDS = 4.2 + PRE_EXPLOSION;
@@ -69,9 +84,10 @@ const STALE_FRAME_MS = 400;
  * logic runs inside the scene's render loop; React only sees `ui` changes.
  */
 export class Experience {
-  readonly quality: QualitySettings;
+  quality: QualitySettings;
   readonly fsm = new ExperienceStateManager();
-  readonly scene: ChristmasScene;
+  /** Replaced by a lighter one when the browser loses the WebGL context (see recoverGraphics). */
+  scene: ChristmasScene;
   readonly tracking: HandTrackingManager;
   readonly recognizer = new GestureRecognizer();
   readonly pointer: PointerGestureInput;
@@ -115,7 +131,7 @@ export class Experience {
   private finishRate = 0.1;
   private baseDetectionFps: number;
 
-  constructor(container: HTMLElement) {
+  constructor(private container: HTMLElement) {
     this.quality = detectQuality();
     this.scene = new ChristmasScene(container, this.quality);
     this.tracking = new HandTrackingManager(this.quality.handDetectionFps);
@@ -123,7 +139,7 @@ export class Experience {
     this.surprise = new SurpriseController(this.fsm, this.audio, () => this.quality.reducedMotion);
     this.surprise.setSound(localStorage.getItem('xmas-muted') === '1', this.audio.volumes.music);
     this.live.perf = this.scene.perf.snapshot;
-    this.pointer = new PointerGestureInput(this.scene.renderer.domElement);
+    this.pointer = new PointerGestureInput(container) /* not the canvas: that one can be replaced */;
     const muted = localStorage.getItem('xmas-muted') === '1';
     this.ui = new Store<UIState>({
       phase: 'IDLE',
@@ -141,6 +157,7 @@ export class Experience {
       previewOn: false,
       quality: this.quality.tier,
       debug: new URLSearchParams(location.search).get('debug') === '1',
+      graphics: 'ok',
     });
 
     this.disposers.push(
@@ -151,7 +168,6 @@ export class Experience {
         this.pendingHandFrame = f;
         this.live.lastFrame = f;
       }),
-      this.scene.onFrame((dt) => this.tick(dt)),
     );
     this.tracking.onFailure = (err) => this.fallbackToPointer(err);
     this.tracking.onStatus = (st) => this.ui.set({ cameraStatus: st === 'stalled' ? 'stalled' : 'live' });
@@ -159,6 +175,7 @@ export class Experience {
     // Audio may only start after a user gesture: the first tap / key anywhere unlocks it.
     const unlock = () => {
       if (!this.audio.started && !this.ui.get().muted) void this.audio.start(false);
+      this.surprise.riddles.narrator.unlock(); // iOS speaks only after a first utterance inside a tap
     };
     window.addEventListener('pointerdown', unlock, { once: true, capture: true });
     window.addEventListener('keydown', unlock, { once: true, capture: true });
@@ -176,15 +193,67 @@ export class Experience {
     (window as unknown as { __xmasPerf?: () => PerfSnapshot }).__xmasPerf = () => ({ ...this.scene.perf.snapshot });
     // ?debug=1 exposes the engine for console inspection and automated browser checks
     if (this.ui.get().debug) (window as unknown as { __xmas?: Experience }).__xmas = this;
-    this.scene.start();
-    void this.load();
+    this.connectScene();
   }
 
-  private async load() {
-    await this.scene.typography.init();
-    this.scene.prepareTypography();
-    await this.scene.warmup();
-    this.ui.set({ loading: false });
+  private connectScene() {
+    const scene = this.scene;
+    scene.onFrame((dt) => this.tick(dt));
+    scene.onContextLost = () => void this.recoverGraphics();
+    this.live.perf = scene.perf.snapshot;
+    scene.start();
+    void this.load(scene);
+  }
+
+  private rebuilds = 0;
+  private recovering = false;
+  private disposed = false;
+
+  /**
+   * The graphics card gave up: build a new, lighter scene on a new canvas and carry on where the story
+   * can carry on. Gestures before the gift start again from the tree; the surprise keeps its place.
+   */
+  private async recoverGraphics() {
+    if (this.recovering || this.disposed) return;
+    this.recovering = true;
+    console.warn('[Experience] WebGL context lost, rebuilding the scene in light mode');
+    rememberSafeGraphics();
+    this.ui.set({ graphics: 'recovering' });
+    this.scene.onContextLost = null;
+    this.scene.dispose();
+    let rebuilt = false;
+    while (!rebuilt && this.rebuilds < MAX_REBUILDS) {
+      await wait(REBUILD_DELAY_MS * ++this.rebuilds); // the GPU process may need a moment
+      await untilVisible();
+      if (this.disposed) return;
+      try {
+        this.quality = detectQuality(true);
+        this.scene = new ChristmasScene(this.container, this.quality);
+        rebuilt = true;
+      } catch (e) {
+        console.warn('[Experience] WebGL is not back yet', e);
+      }
+    }
+    this.recovering = false;
+    if (!rebuilt) {
+      this.ui.set({ graphics: 'failed' });
+      return;
+    }
+    const s = this.fsm.state;
+    if (isSurprise(s)) this.scene.showOpenGift();
+    this.scene.setState(s);
+    this.scene.setBackdrop(isSurprise(s));
+    this.connectScene();
+    if (!isSurprise(s) && !['IDLE', 'CAMERA_INITIALIZING', 'READY'].includes(s)) this.fsm.dispatch('RESTART');
+    this.ui.set({ graphics: 'ok', quality: this.quality.tier });
+  }
+
+  private async load(scene: ChristmasScene) {
+    await scene.typography.init();
+    if (scene !== this.scene) return; // replaced while loading
+    scene.prepareTypography();
+    await scene.warmup();
+    if (scene === this.scene) this.ui.set({ loading: false });
   }
 
   // ------------------------------------------------------------------ lifecycle
@@ -508,7 +577,12 @@ export class Experience {
       if (fire) this.fsm.dispatch('OPEN_GIFT');
     }
     if (this.fsm.state === 'OPENING_GIFT' && this.scene.gift.openProgress(this.scene.time) >= 1) this.fsm.dispatch('GIFT_OPENED');
-    this.surprise.tick(now);
+    // Santa's Magic Spin reuses this frame's recognizer result (no second detector); fresh,
+    // confidently tracked frames only, and only while the camera is the input
+    const wheelHand = isWheelHand(this.fsm.state) && this.tracking.isRunning
+      ? { present: snap.handPresent && handFresh && !this.pointer.held && snap.tracking === 'tracking', pose: snap.pose === 'open' ? ('open' as const) : snap.pose === 'fist' ? ('fist' as const) : ('other' as const) }
+      : null;
+    this.surprise.tick(now, dt * 1000, wheelHand);
 
     // ---- gesture label for UI feedback (throttled) ----
     if (now - this.lastGestureLabelAt > 120) {
@@ -543,8 +617,9 @@ export class Experience {
     // Detection runs on the main thread: when frames are slow AND detection is expensive,
     // detect less often (never below 12 Hz, which still tracks a swipe); restore when healthy.
     let fps = this.baseDetectionFps;
-    // the surprise stages are button-driven: keep the camera warm for a replay but barely detect
-    if (isSurprise(this.fsm.state)) fps = 4;
+    // the surprise stages are button-driven (keep the camera warm for a replay but barely detect),
+    // except the wheel, which can be spun by hand
+    if (isSurprise(this.fsm.state) && !isWheelHand(this.fsm.state)) fps = 4;
     if (p.fps < 24 && t.detectMs > 12) fps = Math.max(12, this.baseDetectionFps - 6);
     else if (p.fps < 40 && t.detectMs > 20) fps = Math.max(12, this.baseDetectionFps - 4);
     if (fps !== this.tracking.detectionRate) this.tracking.setDetectionFps(fps);
@@ -563,6 +638,7 @@ export class Experience {
   }
 
   dispose() {
+    this.disposed = true;
     this.disposers.forEach((d) => d());
     this.setGiftPhoto(null);
     this.tracking.stop();

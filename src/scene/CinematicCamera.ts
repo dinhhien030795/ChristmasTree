@@ -3,6 +3,14 @@ import type { ExperienceState } from '../core/ExperienceStateManager';
 import { damp } from '../core/math';
 import { TEXT_CENTER_Y } from './ChristmasTypography';
 
+/**
+ * A window can report a zero size while it is opening in the background or being minimised. An aspect
+ * of 0 would push the framing distance to infinity, and the damped camera could never come back.
+ */
+export function usableAspect(aspect: number): number {
+  return Number.isFinite(aspect) && aspect > 0 ? Math.min(6, Math.max(0.2, aspect)) : 16 / 9;
+}
+
 interface Shot {
   pos: THREE.Vector3;
   target: THREE.Vector3;
@@ -41,6 +49,7 @@ export class CinematicCamera {
     aspect: number,
     private reducedMotion: boolean,
   ) {
+    aspect = usableAspect(aspect);
     this.camera = new THREE.PerspectiveCamera(45, aspect, 0.1, 1200);
     this.shot = this.shotFor('IDLE');
     // start where the opening dolly begins, so the first frame doesn't jump
@@ -139,7 +148,7 @@ export class CinematicCamera {
   }
 
   resize(aspect: number) {
-    this.camera.aspect = aspect;
+    this.camera.aspect = usableAspect(aspect);
     this.camera.updateProjectionMatrix();
     this.shot = this.shotFor(this.state);
   }

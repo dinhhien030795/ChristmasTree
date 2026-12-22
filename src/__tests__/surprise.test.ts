@@ -457,6 +457,62 @@ describe('SurpriseController', () => {
     }
   });
 
+  it('the hand spins the wheel only in the wheel stages, exactly once', () => {
+    const { fsm, c, calls } = setup();
+    const hand = (pose: 'open' | 'fist', ms: number) => {
+      for (let t = 0; t < ms; t += 33) c.tick(performance.now(), 33, { present: true, pose });
+    };
+    fsm.dispatch('GIFT_OPENED');
+    hand('open', 800);
+    hand('fist', 2000);
+    expect(fsm.state).toBe('SHOWING_FIRST_RIDDLE'); // ignored outside the wheel
+    expect(c.gesture.step).toBe('show');
+    c.continueRiddle();
+    hand('open', 600);
+    expect(c.wheelHand.get().step).toBe('armed');
+    hand('fist', 300);
+    expect(fsm.state).toBe('CHARGING_WHEEL');
+    hand('fist', 1500);
+    expect(fsm.state).toBe('WAITING_FOR_SPIN_RELEASE');
+    hand('open', 500);
+    expect(fsm.state).toBe('SPINNING_WHEEL');
+    hand('fist', 2000);
+    hand('open', 2000);
+    expect(calls.filter((k) => k.startsWith('wheelSpin'))).toHaveLength(1);
+    expect(calls.filter((k) => k === 'wheelRelease')).toHaveLength(1);
+    expect(c.wheel.get().plan!.winner).toBe('song');
+  });
+
+  it('an early release cancels the charge with a friendly note; touch still spins', () => {
+    const { fsm, c } = setup();
+    fsm.dispatch('GIFT_OPENED');
+    c.continueRiddle();
+    const hand = (pose: 'open' | 'fist', ms: number) => {
+      for (let t = 0; t < ms; t += 33) c.tick(performance.now(), 33, { present: true, pose });
+    };
+    hand('open', 600);
+    hand('fist', 700);
+    hand('open', 1200);
+    expect(fsm.state).toBe('WAITING_FOR_WHEEL_HAND');
+    expect(c.wheelHand.get().note).toMatch(/until the ring is full/);
+    hand('fist', 900); // charging again, then the visitor taps instead
+    expect(fsm.state).toBe('CHARGING_WHEEL');
+    expect(c.spin()).toBe(true);
+    expect(fsm.state).toBe('SPINNING_WHEEL');
+    expect(c.spin()).toBe(false);
+  });
+
+  it('replay resets the wheel gesture and its guide', () => {
+    const { fsm, c } = setup();
+    fsm.dispatch('GIFT_OPENED');
+    c.continueRiddle();
+    for (let t = 0; t < 900; t += 33) c.tick(performance.now(), 33, { present: true, pose: 'open' });
+    expect(c.gesture.step).toBe('armed');
+    fsm.dispatch('RESTART');
+    expect(c.gesture.step).toBe('show');
+    expect(c.wheelHand.get()).toEqual({ step: 'show', present: false, note: null });
+  });
+
   it('pressing play again inside the song stage resumes instead of re-dispatching', () => {
     const { fsm, c, song, states } = setup();
     fsm.dispatch('GIFT_OPENED');

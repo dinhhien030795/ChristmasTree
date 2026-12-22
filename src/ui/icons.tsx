@@ -1,8 +1,20 @@
 import type { JSX } from 'react';
 
-type IconName = 'fist' | 'palm' | 'rotate' | 'up' | 'sound' | 'muted' | 'camera' | 'replay' | 'close' | 'spark' | 'expand' | 'shrink' | 'gift' | 'share' | 'download' | 'pen' | 'image' | 'touch' | 'back' | 'play' | 'pause' | 'skip' | 'music' | 'bulb' | 'external' | 'eye';
+type IconName = 'mic' | 'keyboard' | 'fist' | 'palm' | 'rotate' | 'up' | 'sound' | 'muted' | 'camera' | 'replay' | 'close' | 'spark' | 'expand' | 'shrink' | 'gift' | 'share' | 'download' | 'pen' | 'image' | 'touch' | 'back' | 'play' | 'pause' | 'skip' | 'music' | 'bulb' | 'external' | 'eye';
 
 const paths: Record<IconName, JSX.Element> = {
+  mic: (
+    <>
+      <rect x="9" y="3" width="6" height="11" rx="3" />
+      <path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21M8.5 21h7" />
+    </>
+  ),
+  keyboard: (
+    <>
+      <rect x="3" y="6" width="18" height="12" rx="2" />
+      <path d="M7 10h.01M11 10h.01M15 10h.01M7 14h10" />
+    </>
+  ),
   fist: (
     <>
       <path d="M7 11V8.5a1.5 1.5 0 0 1 3 0V11" />

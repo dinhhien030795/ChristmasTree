@@ -219,6 +219,15 @@ if (process.env.XMAS_TRACE) {
   });
 }
 await page.evaluate((k) => window.__setCam('swipe', { speed: 1.8 / Math.sqrt(k) }), SLOW);
+// a software renderer can drop most frames of one swipe: allow one more attempt, and report it
+let swipeTries = 1;
+await waitPhase('REVEALING_GIFT', 8000).catch(async () => {
+  swipeTries++;
+  await page.evaluate(() => window.__setCam('open'));
+  await sleep(1200);
+  await page.evaluate((k) => window.__setCam('swipe', { speed: 1.8 / Math.sqrt(k) }), SLOW);
+});
+if (swipeTries > 1) console.log('  (swipe needed a second attempt on this slow renderer)');
 await waitPhase('REVEALING_GIFT', 8000).catch(async (e) => {
   if (process.env.XMAS_TRACE) console.log(JSON.stringify(await page.evaluate(() => window.__trace.filter((x) => x[1] !== null).slice(-30))));
   throw e;
@@ -263,14 +272,53 @@ await page.evaluate(() => {
   } };
 });
 await page.evaluate(() => window.__xmas.fsm.dispatch('SWIPE_UP'));
-check('gestures do nothing during the surprise', (await phase()) === 'SHOWING_FIRST_RIDDLE');
-await page.click('.riddle-first .gold-btn');
-await waitPhase('WAITING_FOR_WHEEL', 3000);
-check('continue leads from the riddle to the wheel', true);
-await page.click('.spin-btn');
-await page.evaluate(() => document.querySelector('.spin-btn')?.click()); // a second, impatient click
+check('gestures do nothing during the surprise', /FIRST_RIDDLE$/.test(await phase()));
+// Santa reads the riddle by himself after the card has entered (headless Chromium has speech
+// synthesis but no voices: the narration still steps through the lines on its watchdog)
+await page.waitForFunction(() => window.__xmas.fsm.state === 'READING_FIRST_RIDDLE', null, { timeout: 8000 });
+check('Santa starts reading the riddle without being asked', true);
+await page.waitForFunction(() => window.__xmas.surprise.riddles.narrator.state.get().voice === 'Santa', null, { timeout: 8000 }).catch(() => {});
+check('the recorded Santa voice is used', await page.evaluate(() => window.__xmas.surprise.riddles.narrator.state.get().voice === 'Santa'));
+await page.click('.answer-panel.is-reading .quiet-btn'); // Skip to my answer
+await waitPhase('SHOWING_FIRST_RIDDLE', 3000);
+const answerTyped = async (riddle, text) => {
+  if (!(await page.$(`#answer-${riddle}`))) await page.click('.answer-actions .quiet-btn'); // Type your answer
+  await page.fill(`#answer-${riddle}`, text);
+  await page.press(`#answer-${riddle}`, 'Enter');
+  await sleep(300);
+};
+check('the microphone is not touched before ANSWER BY VOICE', await page.evaluate(() => window.__xmas.surprise.riddles.voice.state.get().status !== 'listening'));
+await answerTyped('first', 'Santa Claus');
+check('a wrong typed answer gets a friendly hint', await page.evaluate(() => /crown/.test(document.querySelector('.answer-feedback')?.textContent ?? '') && window.__xmas.fsm.state === 'SHOWING_FIRST_RIDDLE'));
+await answerTyped('first', "it's a reindeer");
+check('the right typed answer is accepted', await page.evaluate(() => /That’s right/i.test(document.querySelector('.answer-result')?.textContent ?? '')));
+await waitPhase('WAITING_FOR_WHEEL_HAND', 5000);
+check('the solved riddle leads to the wheel', true);
+// Santa's Magic Spin by hand: open palm -> fist (an early release first) -> fist held -> open palm
+check('the wheel guide asks for a hand', await page.evaluate(() => /Show your hand/i.test(document.querySelector('.spin-guide')?.textContent ?? '')));
+await page.evaluate(() => window.__setCam('open'));
+await page.waitForFunction(() => window.__xmas.surprise.wheelHand.get().step === 'armed', null, { timeout: 8000 * SLOW });
+check('a steady open palm is confirmed', await page.evaluate(() => /Make a fist/i.test(document.querySelector('.spin-guide')?.textContent ?? '')));
+await page.evaluate(() => window.__setCam('fist'));
+await waitPhase('CHARGING_WHEEL', 6000 * SLOW);
+await sleep(300);
+await page.evaluate(() => window.__setCam('open')); // too early
+await waitPhase('WAITING_FOR_WHEEL_HAND', 6000 * SLOW);
+check('opening the hand early cancels the charge without spinning', await page.evaluate(() => !window.__xmas.surprise.wheel.get().plan && /until the ring is full/.test(document.querySelector('.spin-guide')?.textContent ?? '')));
+await sleep(600);
+await page.evaluate(() => window.__setCam('fist'));
+await waitPhase('CHARGING_WHEEL', 6000 * SLOW);
+await sleep(700);
+await shot('06a-wheel-charging.jpg');
+await waitPhase('WAITING_FOR_SPIN_RELEASE', 8000 * SLOW);
+check('a held fist fills the ring', await page.evaluate(() => /Open your hand to spin/i.test(document.querySelector('.spin-guide')?.textContent ?? '')));
+await page.evaluate(() => window.__setCam('open'));
+await waitPhase('SPINNING_WHEEL', 6000 * SLOW);
+await page.evaluate(() => window.__setCam('fist'));
+await page.evaluate(() => document.querySelector('.spin-btn')?.click()); // an impatient extra tap
 const spin1 = await page.evaluate(() => ({ s: window.__xmas.fsm.state, disabled: document.querySelector('.spin-btn')?.disabled, plan: window.__xmas.surprise.wheel.get().plan }));
-check('spin starts once and the button is disabled while spinning', spin1.s === 'SPINNING_WHEEL' && spin1.disabled === true, JSON.stringify({ s: spin1.s, d: spin1.disabled }));
+check('opening the hand releases one spin; further input is ignored', spin1.s === 'SPINNING_WHEEL' && spin1.disabled === true, JSON.stringify({ s: spin1.s, d: spin1.disabled }));
+await page.evaluate(() => window.__setCam('none'));
 await waitPhase('SHOWING_SONG_PRIZE', 12000);
 await sleep(1200);
 await shot('06-prize.jpg');
@@ -295,8 +343,11 @@ await page.click('.envelope-stage .gold-btn');
 await sleep(800);
 const verse = await page.evaluate(() => document.querySelector('.riddle-final')?.textContent ?? '');
 check('the final riddle follows the reveal', /little white secret/.test(verse) && /Find me, and Christmas magic becomes real/.test(verse));
-await page.click('.riddle-final .gold-btn');
-await waitPhase('TREASURE_HUNT_READY', 3000);
+await page.waitForFunction(() => window.__xmas.fsm.state === 'READING_FINAL_RIDDLE', null, { timeout: 8000 });
+await page.click('.answer-panel.is-reading .quiet-btn');
+await waitPhase('SHOWING_FINAL_RIDDLE', 3000);
+await answerTyped('final', 'a little white present');
+await waitPhase('TREASURE_HUNT_READY', 5000);
 await sleep(1200);
 await shot('08-hunt.jpg');
 check('GO FIND YOUR PRESENT starts the hunt', true);
@@ -308,7 +359,10 @@ const clean = await page.evaluate(() => ({ plan: window.__xmas.surprise.wheel.ge
 check('replay resets the surprise', clean.plan === null && clean.song === 'idle' && !clean.overlay, JSON.stringify(clean));
 await page.evaluate(() => { delete window.YT; });
 await page.route(/youtube\.com/, (r) => r.abort());
-await page.evaluate(() => { const f = window.__xmas.fsm; for (const e of ['FIST_DETECTED', 'CHARGE_COMPLETE', 'OPEN_PALM', 'EXPLOSION_COMPLETE', 'CLOCKWISE_ROTATION', 'FORMATION_COMPLETE', 'SWIPE_UP', 'GIFT_REVEALED', 'OPEN_GIFT', 'GIFT_OPENED', 'CONTINUE_RIDDLE', 'SPIN']) f.dispatch(e); });
+await page.evaluate(() => { const f = window.__xmas.fsm; for (const e of ['FIST_DETECTED', 'CHARGE_COMPLETE', 'OPEN_PALM', 'EXPLOSION_COMPLETE', 'CLOCKWISE_ROTATION', 'FORMATION_COMPLETE', 'SWIPE_UP', 'GIFT_REVEALED', 'OPEN_GIFT', 'GIFT_OPENED', 'CONTINUE_RIDDLE']) f.dispatch(e); });
+await page.waitForSelector('.spin-btn');
+await page.click('.spin-btn');
+check('SPIN WITH TOUCH spins the same rigged wheel', await page.evaluate(() => window.__xmas.fsm.state === 'SPINNING_WHEEL' && window.__xmas.surprise.wheel.get().plan?.winner === 'song'));
 await waitPhase('SHOWING_SONG_PRIZE', 12000);
 await page.click('.prize-card .gold-btn');
 await page.waitForSelector('.song-fallback', { timeout: 15000 });

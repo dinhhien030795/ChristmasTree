@@ -36,7 +36,27 @@ function detectGpuName(): string {
   }
 }
 
-export function detectQuality(): QualitySettings {
+const SAFE_KEY = 'xmas.safeGraphics';
+
+/** Remembers (for this tab only) that the graphics card gave up, so a reload starts light. */
+export function rememberSafeGraphics() {
+  try {
+    sessionStorage.setItem(SAFE_KEY, '1');
+  } catch {
+    /* storage blocked: the next load simply starts at the detected tier */
+  }
+}
+
+function safeGraphicsRemembered(): boolean {
+  try {
+    return sessionStorage.getItem(SAFE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+/** `safe` picks the lightest tier: used after the browser lost the WebGL context. */
+export function detectQuality(safe = safeGraphicsRemembered()): QualitySettings {
   const ua = navigator.userAgent;
   const isMobile =
     /Android|iPhone|iPad|iPod|Mobile/i.test(ua) ||
@@ -54,9 +74,11 @@ export function detectQuality(): QualitySettings {
   else if (strongGpu) tier = 'high'; // integrated laptop GPUs get 'medium'
   else tier = 'medium';
 
+  if (safe) tier = 'low';
+
   const params = new URLSearchParams(location.search);
   const forced = params.get('quality');
-  if (forced === 'low' || forced === 'medium' || forced === 'high') tier = forced;
+  if (!safe && (forced === 'low' || forced === 'medium' || forced === 'high')) tier = forced;
 
   const base: Record<QualityTier, Omit<QualitySettings, 'tier' | 'isMobile' | 'reducedMotion'>> = {
     high: {

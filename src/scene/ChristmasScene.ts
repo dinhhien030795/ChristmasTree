@@ -42,6 +42,28 @@ const FinalGradeShader = {
     }`,
 };
 
+/**
+ * The bloom blur reads neighbouring pixels at every mip, so a single NaN or infinite pixel blanks the
+ * whole picture on a real graphics card. Drop such pixels before they enter the blur.
+ */
+function guardBloomInput(bloom: UnrealBloomPass) {
+  const m = bloom.materialHighPassFilter;
+  const read = 'vec4 texel = texture2D( tDiffuse, vUv );';
+  if (!m.fragmentShader.includes(read)) console.warn('[ChristmasScene] bloom shader changed, NaN guard not applied');
+  m.fragmentShader = m.fragmentShader.replace(
+    read,
+    `${read}
+     if (any(isnan(texel)) || any(isinf(texel))) texel = vec4(0.0);
+     texel = clamp(texel, 0.0, 256.0);`,
+  );
+  m.needsUpdate = true;
+}
+
+/** The darkest a healthy opening can be: its lit windows and tree lights are far brighter than this. */
+const BLANK_BELOW = 60;
+/** Seconds of drawing after which the picture is checked. */
+const PICTURE_CHECKS = [1, 3, 8];
+
 export type FrameCallback = (dt: number, time: number) => void;
 
 /** Energy pulse before the tree dissolves (s). */
@@ -93,6 +115,14 @@ export class ChristmasScene {
   private fog: THREE.FogExp2;
   private clock = new THREE.Clock();
   private rafId = 0;
+  /** Draw without the effect chain: the fallback when the finished picture turns out blank. */
+  private plain = false;
+  private checkAt = [...PICTURE_CHECKS];
+  private drawnFor = 0;
+  /** Result of the last picture check, shown by ?debug=1. */
+  pictureStatus = 'not checked';
+  /** Called once when the WebGL context is lost; the scene cannot draw any more. */
+  onContextLost: (() => void) | null = null;
   private running = false;
   private frameCallbacks = new Set<FrameCallback>();
   private pixelRatio: number;
@@ -112,7 +142,9 @@ export class ChristmasScene {
   ) {
     this.renderer = new THREE.WebGLRenderer({
       antialias: false,
-      powerPreference: 'high-performance',
+      // Not 'high-performance': on laptops with two graphics cards that can put WebGL on a different card
+      // than the one Chrome composites the page with, and the canvas may then stay blank.
+      powerPreference: 'default',
       alpha: false,
       stencil: false,
     });
@@ -120,7 +152,9 @@ export class ChristmasScene {
     // Mobile: hold ~30 fps without thermal throttling; desktop: aim for 60.
     this.perf = q.isMobile ? new PerformanceMonitor(36, 22, 45) : new PerformanceMonitor(20, 15, 60);
     this.renderer.setPixelRatio(this.pixelRatio);
-    this.renderer.setSize(container.clientWidth, container.clientHeight);
+    const width = container.clientWidth || window.innerWidth || 1280;
+    const height = container.clientHeight || window.innerHeight || 720;
+    this.renderer.setSize(width, height);
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.05;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -138,7 +172,7 @@ export class ChristmasScene {
 
     const envMap = makeEnvironmentMap(this.renderer);
     this.envMap = envMap;
-    const aspect = container.clientWidth / Math.max(1, container.clientHeight);
+    const aspect = width / height;
     this.cam = new CinematicCamera(aspect, q.reducedMotion);
     this.env = new Environment(q);
     this.tree = new ChristmasTree(q, envMap);
@@ -155,8 +189,8 @@ export class ChristmasScene {
     this.globe = this.makeGlobe();
 
     // ---- post-processing ----
-    const w = container.clientWidth;
-    const h = container.clientHeight;
+    const w = width;
+    const h = height;
     const rt = new THREE.WebGLRenderTarget(w * this.pixelRatio, h * this.pixelRatio, {
       type: THREE.HalfFloatType,
       samples: q.tier === 'high' ? 2 : 0,
@@ -170,6 +204,7 @@ export class ChristmasScene {
     }
     // controlled glow: lights bloom, snow and lettering stay crisp
     this.bloom = new UnrealBloomPass(new THREE.Vector2(w * q.bloomResolutionScale, h * q.bloomResolutionScale), 0.55, 0.38, 0.88);
+    guardBloomInput(this.bloom);
     this.composer.addPass(this.bloom);
     this.composer.addPass(new OutputPass());
     this.grade = new ShaderPass(FinalGradeShader);
@@ -179,11 +214,12 @@ export class ChristmasScene {
     window.addEventListener('resize', this.onResize);
     window.addEventListener('orientationchange', this.onResize);
     document.addEventListener('visibilitychange', this.onVisibility);
-    this.renderer.domElement.addEventListener('webglcontextlost', (e) => {
-      e.preventDefault();
+    // The browser took the graphics card away (driver reset, too many tabs, sleep). The canvas is blank
+    // from here on, so the owner replaces the whole scene instead of hoping for a restore event.
+    this.renderer.domElement.addEventListener('webglcontextlost', () => {
       this.stop();
+      this.onContextLost?.();
     });
-    this.renderer.domElement.addEventListener('webglcontextrestored', () => this.start());
   }
 
   /** Compiles shaders up-front so the first explosion doesn't stutter. */
@@ -227,6 +263,7 @@ export class ChristmasScene {
   private onResize = () => {
     const w = this.container.clientWidth;
     const h = this.container.clientHeight;
+    if (!w || !h) return; // minimised or not laid out yet: a real size follows with the next resize
     this.renderer.setSize(w, h);
     this.composer.setSize(w, h);
     const bs = this.q.bloomResolutionScale * QUALITY_LADDER[this.qualityLevel].bloomScale;
@@ -339,7 +376,43 @@ export class ChristmasScene {
       (this.bokeh.uniforms as Record<string, THREE.IUniform>).focus.value = this.cam.focusDistance;
     }
     this.grade.uniforms.uTime.value = t;
-    this.composer.render(dt);
+    if (this.plain) this.renderer.render(this.scene, this.cam.camera);
+    else this.composer.render(dt);
+    this.drawnFor += dt;
+    if (this.checkAt.length && this.drawnFor >= this.checkAt[0]) {
+      this.checkAt.shift();
+      this.checkPicture();
+    }
+  }
+
+  /**
+   * Looks at a few rows of the frame just drawn. A driver can fail in ways that raise no error and still
+   * run at 60 fps; when the picture is blank, drop the effect chain, which is the usual culprit.
+   */
+  private checkPicture() {
+    if (this.released && this.explodeStart >= 0) return; // the tree is gone: dark frames are legitimate
+    const gl = this.renderer.getContext();
+    const w = gl.drawingBufferWidth;
+    const row = new Uint8Array(w * 4);
+    let max = 0;
+    this.renderer.setRenderTarget(null);
+    for (const y of [0.35, 0.5, 0.65]) {
+      gl.readPixels(0, Math.floor(gl.drawingBufferHeight * y), w, 1, gl.RGBA, gl.UNSIGNED_BYTE, row);
+      for (let i = 0; i < row.length; i++) if (i % 4 !== 3 && row[i] > max) max = row[i];
+    }
+    const blank = max < BLANK_BELOW;
+    if (blank && !this.plain) {
+      console.warn('[ChristmasScene] the picture is blank, drawing without effects');
+      this.plain = true;
+    }
+    this.pictureStatus = `${blank ? 'blank' : 'ok'} (max ${max})${this.plain ? ' · effects off' : ''}`;
+  }
+
+  /** Name of the graphics card in use (?debug=1). */
+  get gpuName(): string {
+    const gl = this.renderer.getContext();
+    const ext = gl.getExtension('WEBGL_debug_renderer_info');
+    return String(gl.getParameter(ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER));
   }
 
   /**
@@ -462,6 +535,13 @@ export class ChristmasScene {
     this.cam.textWidth = targets.width;
     this.cam.textHeight = targets.height;
     this.cam.refit();
+  }
+
+  /** Puts a freshly built scene straight into the open-gift backdrop used behind the surprise overlays. */
+  showOpenGift() {
+    this.tree.setVisible(false);
+    this.gift.reveal(this.time - 100);
+    this.gift.open(this.time - 100);
   }
 
   openGift() {

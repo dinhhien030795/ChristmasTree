@@ -1,6 +1,8 @@
-import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import type { Experience, UIState } from '../core/Experience';
-import type { ExperienceState } from '../core/ExperienceStateManager';
+import { isWheelHand, riddleOf, type ExperienceState, type RiddleId } from '../core/ExperienceStateManager';
+import { EXPECTED } from '../surprise/answers';
+import type { WheelStep } from '../surprise/wheelGesture';
 import { SONG_TITLE, type SongState } from '../surprise/SongPlayer';
 import { SEGMENTS, SPIN_BEZIER } from '../surprise/wheel';
 import { useGift } from './GiftCard';
@@ -9,7 +11,7 @@ import { Icon } from './icons';
 /** Apple Music page Hien gave for the song: offered when the song source has no link of its own. */
 export const SONG_LINK = 'https://music.apple.com/vn/album/thank-you-santa-man/6847371550?i=6847371567';
 
-export const FIRST_RIDDLE = ['I come once a year, dressed in red and white.', 'I travel the world in one magical night.', 'I leave little surprises under the tree.', 'Who could I be?'];
+export const FIRST_RIDDLE = ['I wear a crown, but I am no king.', 'I fly through the night without a wing.', 'I work one night a year, when the sleigh bells ring.', 'Who could I be?'];
 export const FINAL_RIDDLE = [
   'I’m not dressed in red, nor wrapped in gold,',
   'I’m a little white secret waiting to unfold.',
@@ -37,15 +39,22 @@ function useAutoFocus<T extends HTMLElement>(delay = 0) {
 /** Everything after the gift: one overlay per stage, keyed by stage so each enters cleanly. */
 export function SurpriseLayer({ exp, ui }: { exp: Experience; ui: UIState }) {
   const p = ui.phase;
-  const wheelStage = p === 'WAITING_FOR_WHEEL' || p === 'SPINNING_WHEEL' || p === 'SHOWING_SONG_PRIZE';
+  const wheelStage = isWheelHand(p) || p === 'SPINNING_WHEEL' || p === 'SHOWING_SONG_PRIZE';
+  // The layer persists across stages: each new screen starts scrolled to its top (a long card on a
+  // phone held sideways must not leave the next screen half-scrolled). The wheel's sub-stages are one screen.
+  const layer = useRef<HTMLDivElement>(null);
+  const screen = wheelStage ? 'wheel' : (riddleOf(p) ?? p);
+  useLayoutEffect(() => {
+    if (layer.current) layer.current.scrollTop = 0;
+  }, [screen]);
   return (
-    <div className={`surprise-layer stage-${p.toLowerCase()}`}>
+    <div ref={layer} className={`surprise-layer stage-${p.toLowerCase()}`}>
       <Snowfall />
-      {p === 'SHOWING_FIRST_RIDDLE' && <FirstRiddle exp={exp} />}
-      {wheelStage && <LuckyWheel exp={exp} phase={p} />}
+      {riddleOf(p) === 'first' && <FirstRiddle exp={exp} phase={p} />}
+      {wheelStage && <LuckyWheel exp={exp} phase={p} ui={ui} />}
       {p === 'PLAYING_TROLL_SONG' && <SongStage exp={exp} />}
       {p === 'REVEALING_TROLL' && <TrollReveal exp={exp} />}
-      {p === 'SHOWING_FINAL_RIDDLE' && <FinalRiddle exp={exp} />}
+      {riddleOf(p) === 'final' && <FinalRiddle exp={exp} phase={p} />}
       {p === 'TREASURE_HUNT_READY' && <HuntReady exp={exp} />}
     </div>
   );
@@ -104,11 +113,12 @@ function Parchment({ children, className = '', seal = true, label }: { children:
   );
 }
 
-function Verse({ lines }: { lines: string[] }) {
+/** The riddle's lines; the one Santa is reading is highlighted (and announced to screen readers). */
+function Verse({ lines, active = -1 }: { lines: readonly string[]; active?: number }) {
   return (
-    <p className="verse">
+    <p className={`verse ${active >= 0 ? 'is-reading' : ''}`}>
       {lines.map((l, i) => (
-        <span key={i} className="verse-line" style={{ animationDelay: `${0.5 + i * 0.35}s` }}>
+        <span key={i} className={`verse-line ${i === active ? 'is-spoken' : ''}`} style={{ animationDelay: `${0.5 + i * 0.35}s` }} aria-current={i === active ? 'true' : undefined}>
           {l}
         </span>
       ))}
@@ -116,44 +126,206 @@ function Verse({ lines }: { lines: string[] }) {
   );
 }
 
+/** The line being read, or -1 (only while this riddle is being narrated). */
+function useSpokenLine(exp: Experience, phase: ExperienceState): number {
+  const n = useStore(exp.surprise.riddles.narrator.state);
+  return phase.startsWith('READING_') && (n.status === 'speaking' || n.status === 'paused') ? n.line : -1;
+}
+
+/** READ ALOUD / PAUSE / RESUME / REPLAY / MUTE VOICE. Hidden where the browser cannot speak. */
+function NarrationBar({ exp, phase }: { exp: Experience; phase: ExperienceState }) {
+  const r = exp.surprise.riddles;
+  const n = useStore(r.narrator.state);
+  const solved = useStore(r.ui).verdict === 'right';
+  if (n.status === 'unsupported' || solved) return null;
+  const reading = phase.startsWith('READING_');
+  return (
+    <div className="narration-bar" role="group" aria-label="Santa's voice">
+      {!reading && (
+        <button className="chip-btn" onClick={r.read}>
+          <Icon name="sound" /> Read aloud
+        </button>
+      )}
+      {reading && n.status === 'speaking' && (
+        <button className="chip-btn" onClick={r.pause}>
+          <Icon name="pause" /> Pause
+        </button>
+      )}
+      {reading && n.status === 'paused' && (
+        <button className="chip-btn" onClick={r.resume}>
+          <Icon name="play" /> Resume
+        </button>
+      )}
+      {reading && (
+        <button className="chip-btn" onClick={r.read}>
+          <Icon name="replay" /> Replay
+        </button>
+      )}
+      <button className="chip-btn" onClick={r.toggleMute} aria-pressed={n.muted}>
+        <Icon name={n.muted ? 'muted' : 'sound'} /> {n.muted ? 'Voice off' : 'Mute voice'}
+      </button>
+    </div>
+  );
+}
+
+/**
+ * YOUR TURN: answer by voice (only when pressed; one short listen) or by typing. The typed answer
+ * is always available, and is opened by itself when voice answers can't be used.
+ */
+function AnswerPanel({ exp, phase, riddle }: { exp: Experience; phase: ExperienceState; riddle: RiddleId }) {
+  const r = exp.surprise.riddles;
+  const ui = useStore(r.ui);
+  const listen = useStore(r.voice.state);
+  const voiceOk = listen.status !== 'unsupported';
+  const [typing, setTyping] = useState(!voiceOk);
+  const [text, setText] = useState('');
+  const input = useRef<HTMLInputElement>(null);
+  const listening = phase.startsWith('LISTENING_');
+  const reading = phase.startsWith('READING_');
+  useEffect(() => {
+    if (listen.status === 'error') setTyping(true);
+  }, [listen.status]);
+  useEffect(() => {
+    if (typing && voiceOk) input.current?.focus({ preventScroll: true });
+  }, [typing, voiceOk]);
+
+  if (ui.verdict === 'right') {
+    return (
+      <div className="answer-result right" role="status" aria-live="assertive">
+        <p className="answer-right">That’s right!</p>
+        {ui.lastAnswer && <p className="answer-heard">“{ui.lastAnswer}”</p>}
+      </div>
+    );
+  }
+  if (reading) {
+    return (
+      <div className="answer-panel is-reading">
+        <button className="quiet-btn" onClick={r.stopReading}>
+          Skip to my answer
+        </button>
+      </div>
+    );
+  }
+  const submit = (e: React.FormEvent) => {
+    e.preventDefault();
+    r.submitTyped(text);
+  };
+  return (
+    <div className="answer-panel">
+      <p className="answer-prompt">Your turn — what’s your answer?</p>
+      {listening ? (
+        <div className="listening" role="status" aria-live="polite">
+          <span className="mic-pulse" aria-hidden>
+            <Icon name="mic" />
+          </span>
+          <p className="listening-text">{listen.heard ? `“${listen.heard}”` : 'Listening…'}</p>
+          <button className="quiet-btn" onClick={r.stopListening}>
+            Stop
+          </button>
+        </div>
+      ) : (
+        <div className="answer-actions">
+          {voiceOk && (
+            <button className="gold-btn" onClick={r.listen}>
+              <Icon name="mic" /> Answer by voice
+            </button>
+          )}
+          {voiceOk && !typing && (
+            <button className="quiet-btn" onClick={() => setTyping(true)}>
+              <Icon name="keyboard" /> Type your answer
+            </button>
+          )}
+        </div>
+      )}
+      {typing && !listening && (
+        <form className="answer-form" onSubmit={submit}>
+          <label className="visually-hidden" htmlFor={`answer-${riddle}`}>
+            Your answer
+          </label>
+          <input
+            id={`answer-${riddle}`}
+            ref={input}
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            placeholder="Type your answer"
+            autoComplete="off"
+            autoCapitalize="off"
+            autoCorrect="off"
+            spellCheck={false}
+            enterKeyHint="send"
+            maxLength={80}
+          />
+          <button className={voiceOk ? 'quiet-btn answer-submit' : 'gold-btn answer-submit'} type="submit">
+            Answer
+          </button>
+        </form>
+      )}
+      <div className="answer-feedback" aria-live="polite">
+        {listen.status === 'error' && listen.error && <p className="answer-error">{listen.error}</p>}
+        {ui.verdict === 'wrong' && ui.lastAnswer && <p className="answer-heard">You said “{ui.lastAnswer}”.</p>}
+        {ui.message && <p className="answer-hint">{ui.message}</p>}
+      </div>
+      {voiceOk && !listening && (
+        <p className="privacy-note">Your browser turns your voice into text (some browsers use their own online service for this). This page never records or keeps it.</p>
+      )}
+      {!voiceOk && <p className="privacy-note">Voice answers aren’t available in this browser, so type your answer instead.</p>}
+      {!ui.revealed && (
+        <button className="link-btn reveal-link" onClick={r.reveal}>
+          <Icon name="eye" /> Reveal the answer
+        </button>
+      )}
+    </div>
+  );
+}
+
 // ------------------------------------------------------------------ stage: first riddle
 
-function FirstRiddle({ exp }: { exp: Experience }) {
+function FirstRiddle({ exp, phase }: { exp: Experience; phase: ExperienceState }) {
   const gift = useGift(exp);
-  const [answer, setAnswer] = useState(false);
-  const cont = useAutoFocus<HTMLButtonElement>(1600);
+  const r = exp.surprise.riddles;
+  const ui = useStore(r.ui);
+  const line = useSpokenLine(exp, phase);
+  const cont = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    r.setLines('first', FIRST_RIDDLE);
+    r.cardShown('first');
+  }, [r]);
+  useEffect(() => {
+    if (ui.revealed) cont.current?.focus({ preventScroll: true });
+  }, [ui.revealed]);
   return (
     <Parchment label="A Christmas riddle" className="riddle-first">
       <p className="parchment-eyebrow">{gift.recipient ? `For ${gift.recipient}` : 'A Christmas riddle'}</p>
       <h2 className="parchment-title">Who could I be?</h2>
-      <Verse lines={FIRST_RIDDLE} />
-      <div className={`riddle-answer ${answer ? 'show' : ''}`} aria-live="polite">
-        {answer && (
-          <>
-            <SantaHat /> It’s <strong>Santa Claus</strong>!
-          </>
-        )}
-      </div>
-      <div className="parchment-actions">
-        <button className="gold-btn" ref={cont} onClick={exp.surprise.continueRiddle}>
-          Continue
-        </button>
-        {!answer && (
-          <button className="quiet-btn" onClick={() => setAnswer(true)}>
-            <Icon name="eye" /> Reveal answer
+      <Verse lines={FIRST_RIDDLE} active={line} />
+      <NarrationBar exp={exp} phase={phase} />
+      {ui.revealed ? (
+        <div className="riddle-answer show" aria-live="polite">
+          <p>
+            <ReindeerHead /> It’s a <strong>{EXPECTED.first}</strong>!
+          </p>
+          <button className="gold-btn" ref={cont} onClick={exp.surprise.continueRiddle}>
+            Continue
           </button>
-        )}
-      </div>
+        </div>
+      ) : (
+        <AnswerPanel exp={exp} phase={phase} riddle="first" />
+      )}
     </Parchment>
   );
 }
 
-function SantaHat() {
+function ReindeerHead() {
   return (
-    <svg className="santa-hat" viewBox="0 0 32 24" aria-hidden>
-      <path d="M4 19c3-9 9-15 17-14 4 .5 6 4 6 9l-3 1c0-3-1-5-3-5-5 0-9 4-12 10z" fill="#a51d2d" />
-      <rect x="2" y="17" width="22" height="5" rx="2.5" fill="#f6efe2" />
-      <circle cx="26" cy="16" r="3" fill="#f6efe2" />
+    <svg className="riddle-emblem" viewBox="0 0 32 32" aria-hidden>
+      <g fill="none" stroke="#8a5a2b" strokeWidth="2" strokeLinecap="round">
+        <path d="M12 13C8 11 6 8 6 3M8 9 3.5 7M20 13c4-2 6-5 6-10M24 9l4.5-2" />
+      </g>
+      <path d="M10 15 4 14c0 3 3 5 6 4zM22 15l6-1c0 3-3 5-6 4z" fill="#a8743d" />
+      <path d="M16 11c5 0 7 3 7 7 0 5-3 11-7 11s-7-6-7-11c0-4 2-7 7-7z" fill="#a8743d" />
+      <circle cx="13" cy="18" r="1.2" fill="#2a1a10" />
+      <circle cx="19" cy="18" r="1.2" fill="#2a1a10" />
+      <circle cx="16" cy="24.5" r="2.8" fill="#c02a37" />
     </svg>
   );
 }
@@ -162,8 +334,33 @@ function SantaHat() {
 
 const BULBS = 20;
 
-function LuckyWheel({ exp, phase }: { exp: Experience; phase: ExperienceState }) {
+function LuckyWheel({ exp, phase, ui }: { exp: Experience; phase: ExperienceState; ui: UIState }) {
   const wheel = useStore(exp.surprise.wheel);
+  const handStage = isWheelHand(phase);
+  const camera = ui.cameraStatus === 'live' && ui.inputMode === 'hand';
+  const wrap = useRef<HTMLDivElement>(null);
+  // The golden ring follows the gesture through CSS variables written in this component's own
+  // rAF while the hand can spin the wheel: no React render per frame.
+  useEffect(() => {
+    if (!handStage || !camera) return;
+    let id = 0;
+    const g = exp.surprise.gesture;
+    const loop = () => {
+      const el = wrap.current;
+      if (el) {
+        const ring = g.step === 'show' ? g.confirm * 0.25 : g.step === 'armed' ? 0.25 : g.step === 'charging' ? 0.25 + g.charge * 0.75 : 1;
+        el.style.setProperty('--ring', ring.toFixed(3));
+        el.style.setProperty('--release', g.release.toFixed(3));
+      }
+      id = requestAnimationFrame(loop);
+    };
+    id = requestAnimationFrame(loop);
+    return () => {
+      cancelAnimationFrame(id);
+      wrap.current?.style.removeProperty('--ring');
+      wrap.current?.style.removeProperty('--release');
+    };
+  }, [handStage, camera, exp]);
   const song = useStore(exp.surprise.song.state);
   const spinRef = useAutoFocus<HTMLButtonElement>(300);
   const playRef = useRef<HTMLButtonElement>(null);
@@ -191,12 +388,12 @@ function LuckyWheel({ exp, phase }: { exp: Experience; phase: ExperienceState })
   const failed = song.status === 'error';
 
   return (
-    <div className={`wheel-stage ${spinning ? 'is-spinning' : ''} ${won ? 'is-won' : ''}`}>
+    <div className={`wheel-stage ${spinning ? 'is-spinning' : ''} ${won ? 'is-won' : ''} ${handStage && camera ? 'is-hand' : ''} stage-${phase.toLowerCase()}`}>
       <header className="wheel-header">
         <p className="parchment-eyebrow light">Santa’s</p>
         <h2 className="wheel-title">Lucky Wheel</h2>
       </header>
-      <div className="wheel-wrap">
+      <div className="wheel-wrap" ref={wrap}>
         <svg className="wheel" viewBox="-210 -210 420 420" role="img" aria-label={won ? 'The wheel stopped on A Special Song' : 'Santa’s Lucky Wheel: Real Present or A Special Song'}>
           <defs>
             <radialGradient id="seg-present" cx="0" cy="0" r="200" gradientUnits="userSpaceOnUse">
@@ -263,16 +460,25 @@ function LuckyWheel({ exp, phase }: { exp: Experience; phase: ExperienceState })
             <circle cx="6" cy="3" r="2" fill="#3a2418" />
             <circle cx="22" cy="-12" r="5" fill="#f7f2ea" />
           </g>
+          {handStage && camera && <circle className="charge-ring" r="214" pathLength="100" transform="rotate(-90)" />}
           <path className="wheel-pointer" d="M0 -186 L-16 -222 Q0 -232 16 -222 Z" fill="url(#gold)" stroke="#7a5a22" strokeWidth="2" />
         </svg>
       </div>
 
       {!won && (
         <div className="wheel-actions">
-          <button className="gold-btn spin-btn" ref={spinRef} onClick={exp.surprise.spin} disabled={spinning} aria-disabled={spinning}>
-            {spinning ? 'Spinning…' : 'Spin'}
+          {handStage && camera && <MagicSpinGuide exp={exp} />}
+          {handStage && !camera && <CameraOffNote exp={exp} status={ui.cameraStatus} />}
+          <button
+            className={`${handStage && camera ? 'quiet-btn' : 'gold-btn'} spin-btn`}
+            ref={spinRef}
+            onClick={exp.surprise.spin}
+            disabled={spinning}
+            aria-disabled={spinning}
+          >
+            {spinning ? 'Spinning…' : handStage && camera ? 'Or spin with touch' : 'Spin with touch'}
           </button>
-          <p className="wheel-note">{spinning ? 'Good luck!' : 'One spin. Whatever it lands on is yours.'}</p>
+          {!(handStage && camera) && <p className="wheel-note">{spinning ? 'Good luck!' : 'One spin. Whatever it lands on is yours.'}</p>}
         </div>
       )}
 
@@ -295,6 +501,54 @@ function LuckyWheel({ exp, phase }: { exp: Experience; phase: ExperienceState })
         </div>
       )}
     </div>
+  );
+}
+
+const STEP_TEXT: Record<WheelStep, { title: string; sub: string }> = {
+  show: { title: 'Show your hand', sub: 'Hold an open palm up to the camera.' },
+  armed: { title: 'Make a fist to charge', sub: 'Close your hand and keep it closed.' },
+  charging: { title: 'Charging your luck…', sub: 'Keep your fist closed until the ring is full.' },
+  charged: { title: 'Open your hand to spin', sub: 'Release the magic!' },
+  released: { title: 'Here it goes!', sub: '' },
+};
+
+/** Santa's Magic Spin guide: the current step, a hand-detected light and the step's ring. */
+function MagicSpinGuide({ exp }: { exp: Experience }) {
+  const h = useStore(exp.surprise.wheelHand);
+  const t = STEP_TEXT[h.step];
+  return (
+    <div className={`spin-guide step-${h.step}`} role="status" aria-live="polite">
+      <span className={`hand-light ${h.present ? 'on' : ''}`} aria-hidden />
+      <HandGlyph fist={h.step === 'armed' || h.step === 'charging'} />
+      <div className="spin-guide-text">
+        <p className="spin-guide-title">{t.title}</p>
+        <p className="spin-guide-sub">{h.note ?? (h.present || h.step !== 'show' ? t.sub : 'No hand in view yet.')}</p>
+      </div>
+      <span className="visually-hidden">{h.present ? 'Hand detected.' : 'No hand detected.'}</span>
+    </div>
+  );
+}
+
+function HandGlyph({ fist }: { fist: boolean }) {
+  return (
+    <span className="hand-glyph" aria-hidden>
+      <Icon name={fist ? 'fist' : 'palm'} />
+    </span>
+  );
+}
+
+/** Without a camera the wheel is spun by touch; the camera can be tried again, never forced. */
+function CameraOffNote({ exp, status }: { exp: Experience; status: UIState['cameraStatus'] }) {
+  const starting = status === 'starting';
+  return (
+    <p className="camera-off-note">
+      {starting ? 'Starting the camera…' : 'Camera is off, so spin with touch.'}{' '}
+      {!starting && (
+        <button className="link-btn" onClick={() => void exp.retryCamera()}>
+          Use my hand instead
+        </button>
+      )}
+    </p>
   );
 }
 
@@ -496,18 +750,21 @@ function MischievousSanta() {
 
 // ------------------------------------------------------------------ stage: the final riddle
 
-function FinalRiddle({ exp }: { exp: Experience }) {
+function FinalRiddle({ exp, phase }: { exp: Experience; phase: ExperienceState }) {
   const [open, setOpen] = useState(false);
-  const [hint, setHint] = useState(false);
-  const [reveal, setReveal] = useState(false);
+  const r = exp.surprise.riddles;
+  const ui = useStore(r.ui);
+  const line = useSpokenLine(exp, phase);
   const readRef = useAutoFocus<HTMLButtonElement>(600);
   const goRef = useRef<HTMLButtonElement>(null);
   useEffect(() => {
-    if (open) {
-      const id = window.setTimeout(() => goRef.current?.focus({ preventScroll: true }), 2400);
-      return () => clearTimeout(id);
-    }
-  }, [open]);
+    if (!open) return;
+    r.setLines('final', FINAL_RIDDLE);
+    r.cardShown('final');
+  }, [open, r]);
+  useEffect(() => {
+    if (ui.revealed) goRef.current?.focus({ preventScroll: true });
+  }, [ui.revealed]);
 
   if (!open) {
     return (
@@ -527,32 +784,21 @@ function FinalRiddle({ exp }: { exp: Experience }) {
     <Parchment label="The final clue" className="riddle-final" seal={false}>
       <WhiteCube />
       <p className="parchment-eyebrow">The final clue</p>
-      <Verse lines={FINAL_RIDDLE} />
-      <div className="clue-extras" aria-live="polite">
-        {hint && (
+      <Verse lines={FINAL_RIDDLE} active={line} />
+      <NarrationBar exp={exp} phase={phase} />
+      {ui.revealed ? (
+        <div className="clue-extras" aria-live="polite">
           <p className="clue-hint">
             <Icon name="bulb" /> {FINAL_HINT}
           </p>
-        )}
-        {reveal && <p className="clue-reveal">{FINAL_ANSWER}</p>}
-      </div>
-      <div className="parchment-actions">
-        <button className="gold-btn" ref={goRef} onClick={exp.surprise.startHunt}>
-          Go find your present
-        </button>
-        <div className="clue-helpers">
-          {!hint && (
-            <button className="quiet-btn" onClick={() => setHint(true)}>
-              <Icon name="bulb" /> Hint
-            </button>
-          )}
-          {hint && !reveal && (
-            <button className="quiet-btn" onClick={() => setReveal(true)}>
-              <Icon name="eye" /> Still stuck? Reveal the clue
-            </button>
-          )}
+          <p className="clue-reveal">{FINAL_ANSWER}</p>
+          <button className="gold-btn" ref={goRef} onClick={exp.surprise.startHunt}>
+            Go find your present
+          </button>
         </div>
-      </div>
+      ) : (
+        <AnswerPanel exp={exp} phase={phase} riddle="final" />
+      )}
     </Parchment>
   );
 }
@@ -571,10 +817,11 @@ function WhiteCube({ big = false }: { big?: boolean }) {
           <stop offset="1" stopColor="#f4f0e8" />
         </linearGradient>
       </defs>
-      <ellipse cx="60" cy="104" rx="34" ry="6" fill="#000" opacity="0.12" />
+      <ellipse cx="60" cy="104" rx="34" ry="6" fill="#3b2a17" opacity="0.2" />
       <path d="M60 30l32 14v36L60 96 28 80V44z" fill="url(#cube-left)" />
       <path d="M60 30l32 14-32 15-32-15z" fill="url(#cube-top)" />
-      <path d="M60 59v37l32-16V44z" fill="#ddd6c8" />
+      <path d="M60 59v37l32-16V44z" fill="#d3cab8" />
+      <path d="M60 30l32 14v36L60 96 28 80V44zM28 44l32 15 32-15M60 59v37" stroke="#b9a988" strokeWidth="1.2" strokeLinejoin="round" fill="none" opacity="0.75" />
       <path d="M44 37l32 15v38M76 37L44 52v38" stroke="#fbfaf7" strokeWidth="5" fill="none" />
       <path d="M44 37l32 15v38M76 37L44 52v38" stroke="#d8cfbf" strokeWidth="1" fill="none" opacity="0.6" />
       <path d="M60 44c-10-14-24-8-14 0M60 44c10-14 24-8 14 0" stroke="#fbfaf7" strokeWidth="4.5" fill="none" strokeLinecap="round" />

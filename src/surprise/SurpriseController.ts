@@ -1,10 +1,12 @@
 import type { AudioManager } from '../audio/AudioManager';
 import type { ExperienceEvent, ExperienceState, ExperienceStateManager } from '../core/ExperienceStateManager';
-import { isSurprise } from '../core/ExperienceStateManager';
+import { isSurprise, isWheelHand, riddleOf } from '../core/ExperienceStateManager';
+import { RiddleController } from './RiddleController';
 import { Store } from '../core/store';
 import { SongPlayer, type SongSource } from './SongPlayer';
 import { YouTubeSongPlayer } from './YouTubeSongPlayer';
 import { planSpin, spinAngleAt, type SpinPlan } from './wheel';
+import { WheelGesture, type WheelHandInput, type WheelStep } from './wheelGesture';
 
 export interface WheelState {
   plan: SpinPlan | null;
@@ -18,8 +20,22 @@ export interface WheelState {
  * to rest) is read from the logic tick, and the song only ends on its real 'ended' event.
  * Nothing here touches the 3D scene, and reset() releases every timer, listener and the audio.
  */
+/** What the wheel guide shows; changes only when the gesture moves to another step. */
+export interface WheelHandUI {
+  step: WheelStep;
+  /** A hand is in view right now (for the small "hand detected" light). */
+  present: boolean;
+  /** Friendly note after an early release, cleared when charging starts again. */
+  note: string | null;
+}
+
 export class SurpriseController {
   readonly wheel = new Store<WheelState>({ plan: null, startedAt: 0 });
+  readonly wheelHand = new Store<WheelHandUI>({ step: 'show', present: false, note: null });
+  /** Per-frame progress for the golden ring (read by the UI in its own rAF, never through React). */
+  readonly gesture = new WheelGesture();
+  /** Both riddles: narration, voice / typed answers. */
+  readonly riddles: RiddleController;
   readonly song: SongSource;
 
   constructor(
@@ -29,6 +45,7 @@ export class SurpriseController {
     song: SongSource = defaultSongSource(),
   ) {
     this.song = song;
+    this.riddles = new RiddleController(fsm, audio);
     this.song.onEnded = () => this.send('AUDIO_ENDED');
   }
 
@@ -59,11 +76,21 @@ export class SurpriseController {
       if (isSurprise(from)) this.reset();
       return;
     }
+    this.riddles.enter(to, from);
     switch (to) {
       case 'SHOWING_FIRST_RIDDLE':
-        this.audio.paper();
+        if (riddleOf(from) !== 'first') this.audio.paper();
+        break;
+      case 'WAITING_FOR_WHEEL_HAND':
+        // a fresh round, or back here after a cancelled charge (the gesture keeps its own step then)
+        if (from !== 'CHARGING_WHEEL') {
+          this.gesture.reset();
+          this.wheelHand.set({ step: 'show', note: null });
+        }
         break;
       case 'SPINNING_WHEEL': {
+        this.audio.chargeStop();
+        this.wheelHand.set({ step: 'released', note: null });
         const plan = planSpin(Math.random, this.reducedMotion());
         this.wheel.set({ plan, startedAt: performance.now() });
         this.audio.wheelSpin(plan.durationMs, (ms) => spinAngleAt(plan, ms));
@@ -82,7 +109,7 @@ export class SurpriseController {
         this.audio.trollSting();
         break;
       case 'SHOWING_FINAL_RIDDLE':
-        this.audio.paper();
+        if (riddleOf(from) !== 'final') this.audio.paper();
         break;
       case 'TREASURE_HUNT_READY':
         this.audio.clueChime(true);
@@ -90,11 +117,50 @@ export class SurpriseController {
     }
   }
 
-  /** Logic tick: ends the spin when the wheel has come to rest (same clock as the CSS transition). */
-  tick(now: number) {
+  /**
+   * Logic tick. In the wheel's hand states it feeds the existing hand recognizer's output to the
+   * Magic Spin gesture (nothing else listens to the hand here); in SPINNING_WHEEL it ends the spin
+   * when the wheel has come to rest (same clock as the CSS transition).
+   */
+  tick(now: number, dtMs = 0, hand: WheelHandInput | null = null) {
+    if (isWheelHand(this.fsm.state)) {
+      this.tickHand(dtMs, hand ?? { present: false, pose: 'other' });
+      return;
+    }
     if (this.fsm.state !== 'SPINNING_WHEEL') return;
     const { plan, startedAt } = this.wheel.get();
     if (plan && startedAt && now - startedAt >= plan.durationMs + 120) this.send('SPIN_COMPLETE');
+  }
+
+  private tickHand(dtMs: number, hand: WheelHandInput) {
+    const g = this.gesture;
+    const ev = g.update(dtMs, hand);
+    if (hand.present !== this.wheelHand.get().present) this.wheelHand.set({ present: hand.present });
+    if (g.step === 'charging') this.audio.setCharge(g.charge);
+    switch (ev) {
+      case 'armed':
+        this.audio.wheelArmed();
+        break;
+      case 'chargeStart':
+        this.audio.chargeStart();
+        this.send('WHEEL_CHARGE_START');
+        break;
+      case 'chargeCancel':
+        this.audio.chargeStop();
+        this.send('WHEEL_CHARGE_CANCELLED');
+        this.wheelHand.set({ note: 'Keep your fist closed until the ring is full.' });
+        break;
+      case 'charged':
+        this.audio.chargeStop();
+        this.audio.sparkle(4);
+        this.send('WHEEL_CHARGED');
+        break;
+      case 'release':
+        this.audio.wheelRelease();
+        this.send('SPIN'); // exactly once: the gesture ignores everything after a release
+        break;
+    }
+    if (ev && ev !== 'release') this.wheelHand.set({ step: g.step, ...(ev === 'chargeStart' ? { note: null } : {}) });
   }
 
   /** Global sound settings also apply to the song. */
@@ -103,12 +169,17 @@ export class SurpriseController {
   }
 
   reset() {
+    this.riddles.reset();
     this.song.dispose();
+    this.audio.chargeStop();
+    this.gesture.reset();
+    this.wheelHand.set({ step: 'show', present: false, note: null });
     this.wheel.set({ plan: null, startedAt: 0 });
   }
 
   dispose() {
     this.reset();
+    this.riddles.dispose();
     this.song.onEnded = null;
   }
 }

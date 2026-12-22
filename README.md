@@ -13,6 +13,11 @@ on in DOM/CSS overlays while the 3D scene idles behind them: a riddle on parchme
 on "A Special Song", but spins like it's random) → the troll song from YouTube → "YOU'VE BEEN TROLLED!" → a final
 riddle about a little white cube → the hunt for the physical present.
 
+V5.1 "The Voice of Santa": the Lucky Wheel can be spun by hand (Santa's Magic Spin: show an open palm, make a fist
+to charge the golden ring, open the hand to release), Santa reads each riddle aloud in a recorded
+Santa voice while the line being read is highlighted, and riddles are answered by voice (browser speech recognition)
+or by typing, with friendly hints. Touch and keyboard still complete everything.
+
 ```
 npm install      # also copies the MediaPipe WASM runtime into public/
 npm run dev      # http://localhost:5173  (camera needs https or localhost)
@@ -64,12 +69,13 @@ reduced motion turns the wheel into one short turn and drops confetti and wobble
 
 | State | Screen | Leaves on |
 | --- | --- | --- |
-| `SHOWING_FIRST_RIDDLE` | "Who could I be?" (Santa Claus), optional *Reveal answer* | CONTINUE |
-| `WAITING_FOR_WHEEL` / `SPINNING_WHEEL` | Santa's Lucky Wheel (SVG + one CSS transition), SPIN once | the wheel coming to rest |
+| `SHOWING_FIRST_RIDDLE` / `READING_FIRST_RIDDLE` / `LISTENING_FIRST_ANSWER` | the reindeer riddle, read aloud; answer by voice or typing (reindeer, deer, Rudolph, tuần lộc) | a right answer, or *Reveal the answer* → CONTINUE |
+| `WAITING_FOR_WHEEL_HAND` / `CHARGING_WHEEL` / `WAITING_FOR_SPIN_RELEASE` | Santa's Magic Spin guide and golden ring; *Spin with touch* | an open hand after a full charge, or the touch button |
+| `SPINNING_WHEEL` | Santa's Lucky Wheel (SVG + one CSS transition), once per round | the wheel coming to rest |
 | `SHOWING_SONG_PRIZE` | CONGRATULATIONS! A Special Song | PLAY MY PRIZE |
 | `PLAYING_TROLL_SONG` | YouTube player + controls | the player's **ENDED** event, or a confirmed SKIP |
 | `REVEALING_TROLL` | YOU'VE BEEN TROLLED! | GET MY CLUE |
-| `SHOWING_FINAL_RIDDLE` | sealed envelope → the white-cube riddle, *Hint*, *Reveal the clue* | GO FIND YOUR PRESENT |
+| `SHOWING_FINAL_RIDDLE` / `READING_…` / `LISTENING_…` | sealed envelope → the white-cube riddle, read aloud and answered like the first | a right answer, or *Reveal the answer* → GO FIND YOUR PRESENT |
 | `TREASURE_HUNT_READY` | The hunt is on! | REPLAY |
 
 - The wheel is rigged in `src/surprise/wheel.ts`: the landing angle is drawn inside the song half (clear of the
@@ -79,6 +85,25 @@ reduced motion turns the wheel into one short turn and drops confetti and wobble
   itself. If YouTube can't be reached (12 s), the video can't be embedded, or the browser refuses to start it, the
   card says so and offers *Open on YouTube* and CONTINUE TO THE REVEAL; nothing pretends the song played.
   `?song=file` plays `public/audio/thank-you-santa-man.mp3` instead (not included: add a licensed copy).
+- Santa's Magic Spin (`src/surprise/wheelGesture.ts`) reuses the existing recognizer's stable poses (no second
+  detector): open palm ~0.5 s, fist charges 1.5 s (opening early drains the ring, a short cooldown follows, a
+  one-frame dropout pauses rather than drains), then an open palm ~0.4 s releases exactly one spin. Detection runs at
+  the normal rate only in the wheel's hand states (4 Hz in the other surprise screens). Without a camera the wheel
+  says so, offers *Use my hand instead* (never forced) and *Spin with touch*.
+- Santa's voice (`src/surprise/santaClips.ts`): one recorded clip per riddle line, made offline with the open-source
+  Kokoro-82M model (Apache-2.0) by `scripts/santa-voice/generate.py`. After changing a line, run the script again;
+  a line without a clip uses the browser's voice.
+- Narration (`src/surprise/Narrator.ts`): plays the clips; the fallback is `speechSynthesis`, one utterance per line (exact highlighting, clean
+  pause), en-US voice chosen from what the device offers (novelty voices skipped), rate 0.9, pitch 0.98, a soft
+  bell first. Read aloud / Pause / Resume / Replay / Mute voice (remembered). Read once by itself after the card's
+  entrance; never re-read by a re-render. iOS is unlocked with a silent utterance on the first tap.
+- Voice answers (`src/surprise/VoiceAnswer.ts`): `SpeechRecognition` / `webkitSpeechRecognition`, en-US, interim
+  results, not continuous, 3 alternatives, 9 s limit, started only by *Answer by voice*, stopped after one answer and
+  on every screen change. Errors (blocked, no microphone, no speech, network, unsupported) become messages and open
+  the typed answer. Answers are checked by `src/surprise/answers.ts`: normalisation, filler words, known
+  recogniser spellings and a fixed alias list; no fuzzy matching.
+- Audio priority: troll song > Santa's voice > effects > score. The score ducks to 30% while Santa speaks and 8%
+  while the microphone listens (effects to 30%); speech and listening are cancelled before the troll song.
 - `src/surprise/SurpriseController.ts` reacts only to state-machine transitions and buttons; replay or exit from any
   surprise state disposes the player and the wheel plan.
 
@@ -173,6 +198,12 @@ stopped on exit. Frames are processed locally and never uploaded.
   passes. The first ladder step on a struggling device drops the V4 extras (foreground boughs, trail sparks, globe
   snow). The greeting card is DOM, not geometry. Replaying and exiting repeatedly keeps geometry, texture and
   program counts flat (checked with `renderer.info`).
+- V5.1 adds no 3D objects, passes or loops: the wheel gesture reads the existing recognizer output in the existing
+  logic tick, the golden ring is a CSS variable written in one rAF that runs only while the wheel waits for a hand,
+  and speech runs in the browser. Measured like V5 (software renderer, 1280×720, low): tree 180 → 176 ms, gift
+  161 → 152 ms, riddle 130 → 126 ms, wheel 131 → 134 ms per frame (noise), heap 26 → 28 MB, geometries 143 both;
+  five replay/exit rounds through every V5.1 state keep geometry, texture and program counts flat and leave no
+  speech, recognition, iframe or audio element behind.
 - V5 adds no 3D objects, particles or passes (geometry count went down: the 3D greeting is gone). During the surprise
   the scene renders as a backdrop capped at 24 fps, hand detection drops to 4 Hz, and the UI is DOM/CSS (the wheel
   is one SVG with one CSS transform transition). Measured on this sandbox's software renderer (1280×720, low
@@ -182,7 +213,9 @@ stopped on exit. Frames are processed locally and never uploaded.
 
 ## Testing
 
-- `npm test`: 120 unit tests (V5: the rigged wheel, the surprise state flow, the file and YouTube players with a fake
+- `npm test`: 158 unit tests (V5.1: the Magic Spin gesture, including a real-MediaPipe recording driving it; the
+  narrator with a fake speech engine; voice answers with a fake recogniser; the alias checker; the riddle flow and
+  its cancellation), 120 of them from V5: (V5: the rigged wheel, the surprise state flow, the file and YouTube players with a fake
   IFrame API, and the controller: one spin, one reward, no song before PLAY, ended/skip/failure paths, replay/exit
   cleanup), plus gift text / share link validation, gift hold and hand framing. Hand poses use a kinematic hand model (joint angles, thumb, yaw/pitch/roll, size,
   left/right, sensor noise) and **real MediaPipe output**: `src/__tests__/fixtures/mediapipe-landmarks.json`, recorded
@@ -205,6 +238,9 @@ stopped on exit. Frames are processed locally and never uploaded.
   `?particles=1000000`.
 - Hand detection runs on the main thread (GPU delegate, CPU fallback) at 12–24 Hz. A Web Worker would free more
   frame time but MediaPipe's GPU delegate in workers is not reliable on iOS Safari yet.
+- Voice answers depend on the browser: Chrome and Edge send the audio to their online recognition services, Safari
+  uses Siri / Dictation (it must be enabled), Firefox has no speech recognition (the typed answer is shown instead).
+  Narration voices differ per device; where none is available the riddle is simply read on screen.
 - The troll song needs YouTube to be reachable and the video to allow embedding; some school or office networks
   block it, and then the fallback appears.
 - Very low light or a hand partially outside the frame reduces tracking accuracy; the touch fallback is always active.

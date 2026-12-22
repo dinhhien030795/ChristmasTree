@@ -27,8 +27,12 @@
   inset: 0;
   z-index: 2;
   display: grid;
-  place-items: center;
-  padding: calc(70px + var(--safe-top)) 16px calc(20px + var(--safe-bottom));
+  /* the row is at least the viewport tall (centred content) and grows with taller content, so a
+     long card scrolls from its top instead of being cut off under the HUD */
+  grid-template-rows: minmax(min-content, 1fr);
+  justify-items: center;
+  align-items: center;
+  padding: calc(70px + var(--safe-top)) calc(16px + var(--safe-right)) calc(20px + var(--safe-bottom)) calc(16px + var(--safe-left));
   overflow-y: auto;
   overscroll-behavior: contain;
   pointer-events: auto;
@@ -290,7 +294,7 @@
   margin-bottom: 8px;
   opacity: 1;
 }
-.santa-hat {
+.riddle-emblem {
   width: 30px;
   height: 22px;
   vertical-align: -3px;
@@ -300,6 +304,208 @@
   flex-direction: column;
   align-items: center;
   gap: 6px;
+}
+
+/* ---- V5.1: Santa's voice and the answer ---- */
+.verse-line {
+  transition: color 0.35s ease, background-color 0.35s ease;
+  border-radius: 6px;
+}
+.verse.is-reading .verse-line {
+  color: rgba(59, 42, 23, 0.55);
+}
+.verse.is-reading .verse-line.is-spoken {
+  color: var(--ink);
+  background: linear-gradient(90deg, transparent, rgba(217, 178, 106, 0.28) 15%, rgba(217, 178, 106, 0.28) 85%, transparent);
+}
+.narration-bar {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+  margin: 4px 0 12px;
+}
+.chip-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(154, 115, 54, 0.45);
+  background: rgba(255, 250, 238, 0.6);
+  color: var(--ink-soft);
+  font: 600 13px/1 var(--serif);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  cursor: pointer;
+}
+.chip-btn .icon {
+  width: 16px;
+  height: 16px;
+}
+.chip-btn:hover {
+  color: var(--ink);
+  border-color: rgba(154, 115, 54, 0.8);
+}
+.chip-btn[aria-pressed='true'] {
+  background: rgba(122, 21, 39, 0.08);
+  color: var(--burgundy);
+}
+.chip-btn:focus-visible,
+.link-btn:focus-visible,
+.answer-form input:focus-visible {
+  outline: 2px solid var(--burgundy);
+  outline-offset: 2px;
+}
+.answer-panel {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  animation: verse-in 0.6s ease both;
+}
+.answer-panel.is-reading {
+  min-height: 44px;
+}
+.answer-prompt {
+  margin: 0;
+  font-size: 12.5px;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: #8a5a1c;
+}
+.answer-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  gap: 6px 10px;
+}
+.answer-form {
+  display: flex;
+  gap: 8px;
+  width: min(340px, 100%);
+}
+.answer-form input {
+  flex: 1;
+  min-width: 0;
+  height: 46px;
+  padding: 0 14px;
+  border-radius: 12px;
+  border: 1px solid rgba(154, 115, 54, 0.55);
+  background: #fffaf0;
+  color: var(--ink);
+  font: 18px var(--serif); /* 16px+ stops iOS zooming into the field */
+}
+.answer-form input::placeholder {
+  color: rgba(106, 82, 51, 0.6);
+  font-style: italic;
+}
+.answer-submit {
+  flex: none;
+}
+.answer-feedback p {
+  margin: 2px 0;
+  font-size: 17px;
+  line-height: 1.4;
+}
+.answer-heard {
+  font-style: italic;
+  color: var(--ink-soft);
+}
+.answer-hint {
+  color: var(--burgundy);
+}
+.answer-error {
+  color: #8d2a14;
+}
+.listening {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 6px 8px 6px 6px;
+  border-radius: 999px;
+  background: rgba(122, 21, 39, 0.07);
+}
+.mic-pulse {
+  display: grid;
+  place-items: center;
+  width: 42px;
+  height: 42px;
+  border-radius: 50%;
+  color: #fff6e3;
+  background: radial-gradient(circle at 35% 30%, #b3283a, #7a1527);
+  animation: mic-pulse 1.3s ease-out infinite;
+}
+.mic-pulse .icon {
+  width: 22px;
+  height: 22px;
+}
+@keyframes mic-pulse {
+  0% {
+    box-shadow: 0 0 0 0 rgba(179, 40, 58, 0.45);
+  }
+  100% {
+    box-shadow: 0 0 0 14px rgba(179, 40, 58, 0);
+  }
+}
+.listening-text {
+  margin: 0;
+  min-width: 120px;
+  font-size: 18px;
+  font-style: italic;
+  color: var(--ink);
+}
+.privacy-note {
+  max-width: 340px;
+  margin: 2px 0 0;
+  font-size: 13px;
+  line-height: 1.35;
+  color: rgba(106, 82, 51, 0.8);
+}
+.link-btn.reveal-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 4px;
+  border: 0;
+  background: none;
+  color: var(--ink-soft);
+  font: italic 15px var(--serif);
+  cursor: pointer;
+}
+.reveal-link .icon {
+  width: 16px;
+  height: 16px;
+}
+.answer-result {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 6px 0 4px;
+  animation: right-in 0.7s cubic-bezier(0.2, 0.8, 0.2, 1.2) both;
+}
+.answer-right {
+  margin: 0;
+  font-size: clamp(26px, 6vw, 32px);
+  font-weight: 600;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  background: linear-gradient(180deg, #b8862f, #7a5a22);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+@keyframes right-in {
+  from {
+    opacity: 0;
+    transform: scale(0.92);
+  }
+}
+.riddle-answer.show p {
+  margin: 0 0 10px;
 }
 
 /* ------------------------------------------------------------------ lucky wheel */
@@ -321,11 +527,12 @@
   font-weight: 400;
   font-size: clamp(40px, 8vw, 56px);
   color: #ffe2a6;
-  text-shadow: 0 0 22px rgba(255, 196, 110, 0.45);
+  text-shadow: 0 0 18px rgba(255, 196, 110, 0.3);
 }
 .wheel-wrap {
   width: min(360px, 78vw, 46vh);
   aspect-ratio: 1;
+  transition: width 0.9s cubic-bezier(0.3, 0.7, 0.2, 1);
   filter: drop-shadow(0 22px 40px rgba(0, 0, 0, 0.55)) drop-shadow(0 0 40px rgba(255, 190, 110, 0.18));
 }
 .wheel {
@@ -381,6 +588,125 @@
     transform: translateY(-5px);
   }
 }
+/* ---- Santa's Magic Spin (hand-controlled wheel) ---- */
+.visually-hidden {
+  position: absolute !important;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+.charge-ring {
+  fill: none;
+  stroke: #ffd98a;
+  stroke-width: 5;
+  stroke-linecap: round;
+  stroke-dasharray: 100;
+  stroke-dashoffset: calc(100 - var(--ring, 0) * 100);
+  opacity: calc(0.35 + var(--ring, 0) * 0.65);
+  filter: drop-shadow(0 0 6px rgba(255, 205, 120, 0.7));
+  transition: stroke-dashoffset 0.12s linear;
+}
+.stage-waiting_for_spin_release .charge-ring {
+  animation: ring-ready 1.1s ease-in-out infinite;
+}
+@keyframes ring-ready {
+  50% {
+    stroke: #fff1c9;
+    filter: drop-shadow(0 0 12px rgba(255, 215, 140, 0.95));
+  }
+}
+.spin-guide {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: min(320px, 86vw);
+  padding: 10px 16px 10px 14px;
+  border-radius: 16px;
+  color: var(--ivory);
+  background: rgba(10, 18, 38, 0.62);
+  border: 1px solid rgba(244, 220, 162, 0.35);
+  text-align: left;
+}
+.hand-light {
+  position: absolute;
+  top: 9px;
+  right: 10px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: rgba(244, 220, 162, 0.25);
+  transition: background 0.2s, box-shadow 0.2s;
+}
+.hand-light.on {
+  background: #9be59b;
+  box-shadow: 0 0 8px rgba(155, 229, 155, 0.8);
+}
+.hand-glyph {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  color: var(--champagne-hi);
+}
+.hand-glyph .icon {
+  width: 34px;
+  height: 34px;
+}
+.step-charging .hand-glyph {
+  animation: glyph-pulse 0.5s ease-in-out infinite alternate;
+}
+.step-charged .hand-glyph {
+  color: #fff1c9;
+}
+@keyframes glyph-pulse {
+  to {
+    transform: scale(0.92);
+  }
+}
+.spin-guide-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: #ffe2a6;
+}
+.spin-guide-sub {
+  margin: 2px 0 0;
+  font-style: italic;
+  font-size: 16px;
+  color: rgba(255, 240, 210, 0.82);
+}
+.wheel-actions .quiet-btn.spin-btn {
+  min-width: 0;
+  margin-top: 4px;
+}
+.camera-off-note {
+  margin: 0 0 4px;
+  font-style: italic;
+  color: rgba(255, 240, 210, 0.82);
+  text-align: center;
+}
+.camera-off-note .link-btn {
+  padding: 4px 2px;
+  border: 0;
+  background: none;
+  color: #ffe2a6;
+  font: inherit;
+  font-style: normal;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+
+/* after the win the wheel steps back so the prize card fits without scrolling on phones */
+.is-won .wheel-wrap {
+  width: min(300px, 62vw, 34vh);
+}
 .wheel-actions {
   display: flex;
   flex-direction: column;
@@ -408,7 +734,7 @@
   letter-spacing: 0.16em;
   text-transform: uppercase;
   color: #ffe2a6;
-  text-shadow: 0 0 18px rgba(255, 200, 110, 0.55);
+  text-shadow: 0 0 14px rgba(255, 200, 110, 0.35);
 }
 .prize-line {
   margin: 2px 0;
@@ -895,7 +1221,117 @@
   }
 }
 
+/* phones held sideways: wheel beside its controls, compact cards, nothing tucked under the HUD */
+@media (max-height: 500px) and (orientation: landscape) {
+  .surprise-layer {
+    padding-top: calc(36px + var(--safe-top)); /* room for the wax seal above the card */
+    padding-right: calc(200px + var(--safe-right)); /* the HUD buttons sit top-right */
+  }
+  .yt-frame {
+    width: auto;
+    height: min(44vh, 200px);
+    margin-inline: auto;
+  }
+  .player {
+    padding: 12px 18px 10px;
+  }
+  .wheel-stage {
+    display: grid;
+    grid-template-columns: auto auto;
+    grid-template-areas: 'wheel head' 'wheel actions';
+    align-items: center;
+    column-gap: 28px;
+    width: auto;
+  }
+  .wheel-header {
+    grid-area: head;
+    align-self: end;
+  }
+  .wheel-wrap,
+  .is-won .wheel-wrap {
+    grid-area: wheel;
+    width: min(300px, 74vh);
+  }
+  .wheel-actions,
+  .prize-card {
+    grid-area: actions;
+    align-self: start;
+  }
+  .wheel-title {
+    font-size: 36px;
+  }
+  .congrats {
+    font-size: 22px;
+  }
+  .parchment {
+    padding: 30px 26px 18px;
+  }
+  .verse {
+    font-size: 16px;
+  }
+  .parchment-title {
+    font-size: 32px;
+  }
+  .white-cube {
+    width: 72px;
+    height: 72px;
+  }
+  .troll-stage {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    column-gap: 20px;
+    align-items: center;
+    text-align: left;
+  }
+  .troll-santa {
+    grid-row: span 3;
+    width: min(150px, 34vh);
+  }
+  .troll-title strong {
+    font-size: 52px;
+  }
+  .troll-title span {
+    font-size: 24px;
+  }
+  .troll-stage .gold-btn {
+    justify-self: start;
+  }
+}
+
+/* stronger contrast when the visitor asks for it: no dimmed lines, darker ink, solid panels */
+@media (prefers-contrast: more) {
+  .parchment {
+    --ink: #1f150a;
+    --ink-soft: #3b2a17;
+  }
+  .verse.is-reading .verse-line {
+    color: var(--ink);
+  }
+  .verse.is-reading .verse-line.is-spoken {
+    background: rgba(217, 178, 106, 0.55);
+  }
+  .privacy-note,
+  .answer-heard,
+  .wheel-note,
+  .spin-guide-sub,
+  .camera-off-note {
+    color: inherit;
+    opacity: 1;
+  }
+  .spin-guide {
+    background: rgba(6, 10, 22, 0.92);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
+  .mic-pulse,
+  .answer-result {
+    animation: none;
+  }
+  .stage-waiting_for_spin_release .charge-ring,
+  .step-charging .hand-glyph {
+    animation: none;
+  }
   .surprise-snow,
   .confetti {
     display: none;
