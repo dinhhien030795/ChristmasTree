@@ -6,6 +6,8 @@
  * trigger an out-of-order transition (e.g. a swipe while the tree is charging).
  */
 
+import type { Edition } from './edition';
+
 export type ExperienceState =
   | 'IDLE'
   | 'CAMERA_INITIALIZING'
@@ -14,7 +16,9 @@ export type ExperienceState =
   | 'WAITING_FOR_OPEN_PALM'
   | 'EXPLODING'
   | 'WAITING_FOR_CLOCKWISE_ROTATION'
+  | 'FORMING_FAMILY' // family edition: the snow becomes the family photo
   | 'FORMING_MESSAGE'
+  | 'GREETING' //       family edition: the greeting is the last scene
   | 'WAITING_FOR_UPWARD_SWIPE'
   | 'REVEALING_GIFT'
   | 'WAITING_FOR_GIFT_OPEN'
@@ -45,6 +49,7 @@ export type ExperienceEvent =
   | 'OPEN_PALM' //           stable open palm with 5 extended fingers (or release)
   | 'EXPLOSION_COMPLETE' //  explosion animation settled
   | 'CLOCKWISE_ROTATION' //  accumulated clockwise rotation passed threshold
+  | 'FAMILY_SHOWN' //        the family photo has been on screen long enough (or could not load)
   | 'FORMATION_COMPLETE' //  typography fully formed
   | 'SWIPE_UP' //            upward swipe detected
   | 'GIFT_REVEALED' //       gift reveal animation finished
@@ -68,7 +73,9 @@ export type ExperienceEvent =
   | 'RESTART' //             replay from the tree (camera stays on)
   | 'EXIT'; //               back to the intro screen, camera released
 
-const FLOW: Record<ExperienceState, Partial<Record<ExperienceEvent, ExperienceState>>> = {
+type Flow = Record<ExperienceState, Partial<Record<ExperienceEvent, ExperienceState>>>;
+
+const CLASSIC_FLOW: Flow = {
   IDLE: { START: 'CAMERA_INITIALIZING' },
   CAMERA_INITIALIZING: { CAMERA_READY: 'READY', CAMERA_UNAVAILABLE: 'READY' },
   READY: { FIST_DETECTED: 'CHARGING' },
@@ -76,7 +83,9 @@ const FLOW: Record<ExperienceState, Partial<Record<ExperienceEvent, ExperienceSt
   WAITING_FOR_OPEN_PALM: { OPEN_PALM: 'EXPLODING' },
   EXPLODING: { EXPLOSION_COMPLETE: 'WAITING_FOR_CLOCKWISE_ROTATION' },
   WAITING_FOR_CLOCKWISE_ROTATION: { CLOCKWISE_ROTATION: 'FORMING_MESSAGE' },
+  FORMING_FAMILY: {},
   FORMING_MESSAGE: { FORMATION_COMPLETE: 'WAITING_FOR_UPWARD_SWIPE' },
+  GREETING: {},
   WAITING_FOR_UPWARD_SWIPE: { SWIPE_UP: 'REVEALING_GIFT' },
   REVEALING_GIFT: { GIFT_REVEALED: 'WAITING_FOR_GIFT_OPEN' },
   WAITING_FOR_GIFT_OPEN: { OPEN_GIFT: 'OPENING_GIFT' },
@@ -97,6 +106,14 @@ const FLOW: Record<ExperienceState, Partial<Record<ExperienceEvent, ExperienceSt
   TREASURE_HUNT_READY: {},
 };
 
+/** Family edition: circle -> family photo -> greeting, and the story ends there (no gift, no surprise). */
+const FAMILY_FLOW: Flow = {
+  ...CLASSIC_FLOW,
+  WAITING_FOR_CLOCKWISE_ROTATION: { CLOCKWISE_ROTATION: 'FORMING_FAMILY' },
+  FORMING_FAMILY: { FAMILY_SHOWN: 'FORMING_MESSAGE' },
+  FORMING_MESSAGE: { FORMATION_COMPLETE: 'GREETING' },
+};
+
 /** Events accepted from every state once the camera step is over. */
 const GLOBAL_AFTER_INIT: Partial<Record<ExperienceEvent, ExperienceState>> = {
   RESTART: 'READY',
@@ -109,6 +126,11 @@ export class ExperienceStateManager {
   private current: ExperienceState = 'IDLE';
   private enteredAt = performance.now();
   private listeners = new Set<TransitionListener>();
+  private flow: Flow;
+
+  constructor(edition: Edition = 'classic') {
+    this.flow = edition === 'family' ? FAMILY_FLOW : CLASSIC_FLOW;
+  }
 
   get state(): ExperienceState {
     return this.current;
@@ -121,7 +143,7 @@ export class ExperienceStateManager {
 
   /** Which state an event would lead to, or null if the event is invalid now. */
   peek(event: ExperienceEvent): ExperienceState | null {
-    const local = FLOW[this.current][event];
+    const local = this.flow[this.current][event];
     if (local) return local;
     if (this.current !== 'IDLE' && this.current !== 'CAMERA_INITIALIZING') {
       return GLOBAL_AFTER_INIT[event] ?? null;
@@ -160,7 +182,9 @@ export const STATE_ORDER: ExperienceState[] = [
   'WAITING_FOR_OPEN_PALM',
   'EXPLODING',
   'WAITING_FOR_CLOCKWISE_ROTATION',
+  'FORMING_FAMILY',
   'FORMING_MESSAGE',
+  'GREETING',
   'WAITING_FOR_UPWARD_SWIPE',
   'REVEALING_GIFT',
   'WAITING_FOR_GIFT_OPEN',

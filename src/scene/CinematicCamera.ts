@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 import type { ExperienceState } from '../core/ExperienceStateManager';
+import { IS_FAMILY } from '../core/edition';
 import { damp } from '../core/math';
+import { PhotoDiorama } from './PhotoDiorama';
 import { TEXT_CENTER_Y } from './ChristmasTypography';
 
 /**
@@ -37,6 +39,8 @@ export class CinematicCamera {
   private parallaxTarget = new THREE.Vector2();
   private state: ExperienceState = 'IDLE';
   private charge = 0;
+  /** Seconds since the family photo came on stage (slow drift). */
+  private familyTime = 0;
   /** Seconds since the opening shot started (slow dolly toward the village). */
   private openingTime = 0;
   // scratch vectors: no allocation in the per-frame update
@@ -116,10 +120,18 @@ export class CinematicCamera {
         return { pos: new THREE.Vector3(0, 3.3, treeFit - 1.5), target: new THREE.Vector3(0, 5.6, 0), fov: portrait ? 52 : 44, lambda: 1.0 };
       case 'EXPLODING':
         return { pos: new THREE.Vector3(0, 5, treeFit + 5), target: new THREE.Vector3(0, 5.5, 0), fov: portrait ? 58 : 50, lambda: 1.6 };
+      case 'FORMING_FAMILY': {
+        // stand where the photographer stood, so the portrait reads exactly as shot
+        const f = PhotoDiorama.framing(this.camera.aspect);
+        return { pos: f.pos, target: f.target, fov: f.fov, lambda: 0.75 };
+      }
       case 'WAITING_FOR_CLOCKWISE_ROTATION':
+        // family edition: lower and closer, toward the spot where the photo appears
+        if (IS_FAMILY) return { pos: new THREE.Vector3(0, 2.8, treeFit - 1), target: new THREE.Vector3(0, 2.3, 0), fov: portrait ? 56 : 46, lambda: 0.6 };
         return { pos: new THREE.Vector3(0, 5.2, treeFit + 2), target: new THREE.Vector3(0, 5.5, 0), fov: portrait ? 56 : 48, lambda: 0.5 };
       case 'FORMING_MESSAGE':
-      case 'WAITING_FOR_UPWARD_SWIPE': {
+      case 'WAITING_FOR_UPWARD_SWIPE':
+      case 'GREETING': {
         const fov = portrait ? 50 : 42;
         const d = this.fitDistance(this.textWidth + (portrait ? 2.8 : 4.5), this.textHeight + (portrait ? 3.5 : 5.5), fov) + 1.2;
         // low angle so the letters sit against the dark sky instead of lit windows
@@ -170,10 +182,20 @@ export class CinematicCamera {
     if (this.state === 'CHARGING' || this.state === 'WAITING_FOR_OPEN_PALM') goalPos.z -= this.charge * 1.5;
     if (this.state === 'WAITING_FOR_GIFT_OPEN') goalPos.z -= 0.9 + this.charge * 0.8; // gentle push-in while opening
 
+    if (this.state === 'FORMING_FAMILY') {
+      this.familyTime += dt;
+      if (!this.reducedMotion) {
+        // a slow, small drift: enough parallax to feel the depth, never enough to distort a face
+        goalPos.x += Math.sin(this.familyTime * 0.35) * 0.2;
+        goalPos.y += Math.sin(this.familyTime * 0.27 + 0.6) * 0.08;
+        goalPos.z -= Math.min(1, this.familyTime / 10) * 0.3;
+      }
+    } else this.familyTime = 0;
+
     // Parallax from hand / pointer: full on the opening, subtle while a gesture is being made
     // (a moving camera would fight the user's hand), none for reduced motion.
     this.parallax.lerp(this.parallaxTarget, damp(this.state === 'IDLE' ? 1.6 : 2, dt));
-    const par = this.reducedMotion ? 0 : this.state === 'IDLE' ? 1.1 : this.gestureStage() ? 0.25 : 0.6;
+    const par = this.reducedMotion ? 0 : this.state === 'IDLE' ? 1.1 : this.state === 'FORMING_FAMILY' ? 0.15 : this.gestureStage() ? 0.25 : 0.6;
     goalPos.x += this.parallax.x * 0.9 * par;
     goalPos.y += -this.parallax.y * 0.45 * par;
 

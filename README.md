@@ -32,6 +32,16 @@ Deploy `dist/` to any static HTTPS host (Vercel, Netlify, GitHub Pages, Cloudfla
 Everything is self-hosted: the hand model, WASM runtime and fonts ship with the build; audio is synthesized.
 The one exception is the troll song, which plays from YouTube (see *Santa's surprise*).
 
+## Family edition
+
+`npm run build:family` builds the same experience into `dist-family/` with another ending: the clockwise circle
+gathers the snow into the family photo (a 2.5D scene built from the real picture, `src/scene/PhotoDiorama.ts`), the
+photo stays about 10 seconds, then melts into the greeting, and the story ends there. No gift, riddles, wheel, song or hunt,
+and no *Personalize this gift*. If the photo cannot load, the story goes straight on to the greeting.
+
+The photo layers are personal, so they live in the git-ignored `private/family/` and only the family build copies
+them (`scripts/family-diorama/` makes them from a photo). Never commit them: this repository is public.
+
 ## Opening and personalisation
 
 - Opening: "A little Christmas magic, just for you." with *Start the Experience*, sound settings and full screen.

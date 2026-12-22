@@ -7,6 +7,7 @@ import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
 import type { ExperienceState } from '../core/ExperienceStateManager';
 import type { QualitySettings } from '../core/quality';
+import { IS_FAMILY } from '../core/edition';
 import { PerformanceMonitor } from '../core/PerformanceMonitor';
 import { ChristmasGift } from './ChristmasGift';
 import { ChristmasTree } from './ChristmasTree';
@@ -15,6 +16,7 @@ import { CinematicCamera } from './CinematicCamera';
 import { Environment } from './Environment';
 import { ForegroundLayer } from './ForegroundLayer';
 import { LightTrail } from './LightTrail';
+import { PhotoDiorama } from './PhotoDiorama';
 import { ParticleExplosion } from './ParticleExplosion';
 import { SnowGlobe } from './SnowGlobe';
 import { SnowParticleSystem } from './SnowParticleSystem';
@@ -103,6 +105,10 @@ export class ChristmasScene {
   readonly snow: SnowParticleSystem;
   readonly foreground: ForegroundLayer;
   readonly trail: LightTrail;
+  /** Family edition only: the family photo as a 2.5D scene. */
+  readonly diorama: PhotoDiorama | null = null;
+  /** 'ready' once the snow knows where to land; 'failed' lets the story go on without the photo. */
+  familyPhoto: 'loading' | 'ready' | 'failed' = 'loading';
   private handStr = 0;
   private handTarget = 0;
   private ray = new THREE.Vector3();
@@ -181,6 +187,10 @@ export class ChristmasScene {
     this.gift = new ChristmasGift(q, envMap);
     this.snow = new SnowParticleSystem(q.snowflakes, q.reducedMotion);
     this.scene.add(this.env.group, this.tree.group, this.particles.group, this.typography.group, this.gift.group, this.snow.group);
+    if (IS_FAMILY) {
+      this.diorama = new PhotoDiorama(q.tier === 'high' ? 720 : q.tier === 'medium' ? 560 : 400);
+      this.scene.add(this.diorama.group);
+    }
     // the camera is part of the graph so camera-attached layers (foreground branches) render
     this.scene.add(this.cam.camera);
     this.foreground = new ForegroundLayer(this.cam.camera);
@@ -354,6 +364,7 @@ export class ChristmasScene {
     this.typography.update(t, pr);
     this.gift.update(t, pr);
     this.snow.update(t, pr, this.cam.camera);
+    this.diorama?.update(t);
     this.trail.update(t, pr);
     this.handStr += (this.handTarget - this.handStr) * (1 - Math.exp(-dt * (this.handTarget > this.handStr ? 6 : 1.5)));
     const pu = this.particles.uniforms;
@@ -537,6 +548,28 @@ export class ChristmasScene {
     this.cam.refit();
   }
 
+  /** Loads the family photo in the background and hands its pixels to the snow as landing places. */
+  async loadFamilyPhoto() {
+    const d = this.diorama;
+    if (!d) return;
+    try {
+      await d.load(this.renderer);
+      this.particles.setFamily(d.sampleTargets(this.particles.count));
+      await this.renderer.compileAsync(d.group, this.cam.camera, this.scene);
+      this.familyPhoto = 'ready';
+    } catch (e) {
+      console.warn('[ChristmasScene] the family photo could not be loaded', e);
+      this.familyPhoto = 'failed';
+    }
+  }
+
+  /** Family photo: `gather` moves the snow into place (0..1), `solid` fades the photo itself in. */
+  setFamily(gather: number, solid: number) {
+    this.particles.uniforms.uFamily.value = gather;
+    this.particles.uniforms.uFamSolid.value = solid;
+    this.diorama?.setOpacity(solid);
+  }
+
   /** Puts a freshly built scene straight into the open-gift backdrop used behind the surprise overlays. */
   showOpenGift() {
     this.tree.setVisible(false);
@@ -598,6 +631,7 @@ export class ChristmasScene {
     this.renderer.shadowMap.needsUpdate = true;
     this.tree.setCharge(0);
     this.particles.reset();
+    this.diorama?.setOpacity(0);
     this.typography.setFormation(0);
     this.typography.setLift(0);
     this.gift.reset();
@@ -621,6 +655,7 @@ export class ChristmasScene {
     });
     this.foreground.dispose();
     this.trail.dispose();
+    this.diorama?.dispose();
     this.globe?.dispose();
     this.envMap.dispose();
     this.composer.dispose();

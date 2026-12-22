@@ -1,4 +1,8 @@
 node_modules
 dist
+dist-family
 *.log
 public/mediapipe/wasm
+
+# family photo layers: personal, never committed (this repository is public)
+private/

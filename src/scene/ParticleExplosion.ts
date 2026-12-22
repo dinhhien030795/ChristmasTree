@@ -5,6 +5,8 @@ import { NOISE_GLSL, SPRITE_FRAG } from './shaders/common';
 import { sampleTreePoints, TREE } from './ChristmasTree';
 import { sharedGlow } from './textures';
 import type { TypographyTargets } from './ChristmasTypography';
+import { IS_FAMILY } from '../core/edition';
+import type { FamilyTargets } from './PhotoDiorama';
 
 /**
  * ParticleExplosion — the "magic" particle system that carries the story:
@@ -19,6 +21,8 @@ export class ParticleExplosion {
   readonly group = new THREE.Group();
   readonly points: THREE.Points<THREE.BufferGeometry, THREE.ShaderMaterial>;
   private targetAttr: THREE.BufferAttribute;
+  private familyAttr: THREE.BufferAttribute | null = null;
+  private familyColAttr: THREE.BufferAttribute | null = null;
   private flash: THREE.Sprite;
   private ring: THREE.Mesh<THREE.RingGeometry, THREE.MeshBasicMaterial>;
   private burstSprite: THREE.Sprite;
@@ -101,6 +105,13 @@ export class ParticleExplosion {
     geo.setAttribute('aGroup', new THREE.BufferAttribute(grp, 1));
     this.targetAttr = new THREE.BufferAttribute(tgt, 4);
     geo.setAttribute('aTarget', this.targetAttr);
+    if (IS_FAMILY) {
+      // where each flake lands in the family photo (filled by setFamily once the photo has loaded)
+      this.familyAttr = new THREE.BufferAttribute(new Float32Array(count * 3), 3);
+      this.familyColAttr = new THREE.BufferAttribute(new Float32Array(count * 3), 3);
+      geo.setAttribute('aFamily', this.familyAttr);
+      geo.setAttribute('aFamCol', this.familyColAttr);
+    }
     geo.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 5, 0), 60);
 
     const density = clamp(22000 / count, 0.08, 0.6);
@@ -108,7 +119,11 @@ export class ParticleExplosion {
       transparent: true,
       depthWrite: false,
       blending: THREE.AdditiveBlending,
+      defines: IS_FAMILY ? { FAMILY: '' } : {},
       uniforms: {
+        uFamily: { value: 0 }, // 0..1: the snow gathers into the family photo
+        uFamSolid: { value: 0 }, // opacity of the photo itself; its flakes melt into it
+        uFamDensity: { value: clamp(60000 / count, 0.45, 1) },
         uTime: { value: 0 },
         uCharge: { value: 0 },
         uExplode: { value: -1 },
@@ -136,6 +151,11 @@ export class ParticleExplosion {
         attribute vec3 aColor;
         attribute vec4 aTarget;
         attribute float aGroup;
+        #ifdef FAMILY
+        attribute vec3 aFamily;
+        attribute vec3 aFamCol;
+        uniform float uFamily, uFamDensity, uFamSolid;
+        #endif
         uniform float uTime, uCharge, uExplode, uForm, uLift, uFade, uPixelRatio, uSize, uDensity;
         uniform float uPre, uKeep, uSpin, uTop, uHeight, uStarY;
         uniform vec3 uCenter, uTextCenter, uHand, uHandVel;
@@ -210,6 +230,24 @@ export class ParticleExplosion {
               float near = exp(-dot(dh, dh) / 2.4) * uHandStr;
               pExpl += (uHandVel * 0.05 + normalize(dh + vec3(1e-4)) * 0.45) * near;
             }
+
+            #ifdef FAMILY
+            // ---- the snow spirals in and becomes the family photo ----
+            if (uFamily > 0.0) {
+              float ff = clamp((uFamily - aRand.z * 0.5) / 0.5, 0.0, 1.0);
+              float sf = ff * ff * ff * (ff * (ff * 6.0 - 15.0) + 10.0);
+              vec3 df = pExpl - aFamily;
+              df.xz = rot2(df.xz, (1.0 - sf) * (3.0 + aRand.w * 2.0) * sf * 1.6);
+              df.xy = rot2(df.xy, -uSpin * (0.2 + 0.35 * aRand.w) * (1.0 - sf)); // clockwise with the hand
+              pExpl = aFamily + df * (1.0 - sf);
+              pExpl += vec3(sin(uTime * 1.3 + aRand.y * 60.0), cos(uTime * 1.1 + aRand.x * 50.0), sin(uTime * 0.9 + aRand.w * 40.0)) * 0.012 * sf;
+              float twinkle = (0.5 + 0.5 * sin(uTime * 2.4 + aRand.y * 70.0)) * step(0.9, aRand.w);
+              col = mix(col, aFamCol, sf);
+              alpha = mix(alpha, uFamDensity * (1.0 - uFamSolid * 0.985), sf);
+              bright = mix(bright, 0.85 + 0.25 * twinkle, sf);
+              size = mix(size, size * 0.55, sf);
+            }
+            #endif
 
             // ---- formation into the typography ----
             p = pExpl;
@@ -316,8 +354,18 @@ export class ParticleExplosion {
     if (m) (this.uniforms.uTextCenter.value as THREE.Vector3).set(cx / m, cy / m, cz / m);
   }
 
+  setFamily(t: FamilyTargets) {
+    if (!this.familyAttr || !this.familyColAttr) return;
+    (this.familyAttr.array as Float32Array).set(t.positions);
+    (this.familyColAttr.array as Float32Array).set(t.colors);
+    this.familyAttr.needsUpdate = true;
+    this.familyColAttr.needsUpdate = true;
+  }
+
   reset() {
     const u = this.uniforms;
+    u.uFamily.value = 0;
+    u.uFamSolid.value = 0;
     u.uExplode.value = -1;
     u.uForm.value = 0;
     u.uLift.value = 0;

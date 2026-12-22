@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { Experience, UIState } from '../core/Experience';
+import { IS_FAMILY } from '../core/edition';
 import { isSurprise, type ExperienceState } from '../core/ExperienceStateManager';
 import { CameraPreview } from './CameraPreview';
 import { fullscreenSupported, isFullscreen, onFullscreenChange, toggleFullscreen } from './fullscreen';
@@ -33,7 +34,7 @@ function instructionFor(phase: ExperienceState, pointer: boolean): { icon?: 'fis
 }
 
 /** Stages that play on their own: the HUD steps back so nothing distracts from the moment. */
-const CINEMATIC: ExperienceState[] = ['EXPLODING', 'FORMING_MESSAGE', 'REVEALING_GIFT', 'OPENING_GIFT'];
+const CINEMATIC: ExperienceState[] = ['EXPLODING', 'FORMING_FAMILY', 'FORMING_MESSAGE', 'REVEALING_GIFT', 'OPENING_GIFT'];
 
 const FRAMING_TEXT: Record<string, string> = {
   close: 'A little farther from the camera',
@@ -96,6 +97,11 @@ export function ExperienceUI({ exp }: { exp: Experience }) {
             {ui.phase === 'WAITING_FOR_CLOCKWISE_ROTATION' && <CircleProgress exp={exp} pointer={pointerMode} />}
             {ui.phase === 'WAITING_FOR_UPWARD_SWIPE' && !pointerMode && <SwipeMeter exp={exp} />}
             {ui.phase === 'WAITING_FOR_GIFT_OPEN' && !pointerMode && <GiftHoldRing exp={exp} />}
+            {ui.phase === 'GREETING' && (
+              <button className="primary-btn" onClick={() => exp.restart()}>
+                <Icon name="replay" /> Replay the magic
+              </button>
+            )}
             {ui.framing && ui.inputMode === 'hand' && FRAMING_TEXT[ui.framing] && (
               <div className="framing-hint" role="status" key={ui.framing}>
                 {FRAMING_TEXT[ui.framing]}
@@ -107,7 +113,7 @@ export function ExperienceUI({ exp }: { exp: Experience }) {
 
           {ui.previewOn && ui.cameraStatus === 'live' && <CameraPreview exp={exp} />}
 
-          {isSurprise(ui.phase) && <SurpriseLayer exp={exp} ui={ui} />}
+          {!IS_FAMILY && isSurprise(ui.phase) && <SurpriseLayer exp={exp} ui={ui} />}
         </>
       )}
     </div>
@@ -184,7 +190,7 @@ function IntroScreen({ exp, ui }: { exp: Experience; ui: UIState }) {
             <button className="primary-btn" disabled={ui.loading} onClick={() => setStep('camera')}>
               {ui.loading ? 'Preparing the magic…' : 'Start the Experience'}
             </button>
-            {!fromLink && (
+            {!fromLink && !IS_FAMILY && (
               <button className="link-btn quiet" onClick={() => setStep('personalize')}>
                 <Icon name="pen" /> {gift.source === 'local' ? 'Edit your personal gift' : 'Personalize this gift'}
               </button>

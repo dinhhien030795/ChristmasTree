@@ -5,6 +5,9 @@ import { ExperienceStateManager, gestureToEvent, STATE_ORDER, type ExperienceEve
 import { GestureRecognizer } from '../tracking/GestureRecognizer';
 import { realFrames } from './replay';
 
+/** Every state of the classic story (the family edition has two of its own, tested at the end). */
+const CLASSIC_STATES = STATE_ORDER.filter((s) => s !== 'FORMING_FAMILY' && s !== 'GREETING');
+
 const HAPPY: ExperienceEvent[] = ['START', 'CAMERA_READY', 'FIST_DETECTED', 'CHARGE_COMPLETE', 'OPEN_PALM', 'EXPLOSION_COMPLETE', 'CLOCKWISE_ROTATION', 'FORMATION_COMPLETE', 'SWIPE_UP', 'GIFT_REVEALED', 'OPEN_GIFT', 'GIFT_OPENED', 'READ_RIDDLE', 'LISTEN', 'CONTINUE_RIDDLE', 'WHEEL_CHARGE_START', 'WHEEL_CHARGED', 'SPIN', 'SPIN_COMPLETE', 'PLAY_SONG', 'AUDIO_ENDED', 'CONTINUE_TO_CLUE', 'READ_RIDDLE', 'LISTEN', 'START_TREASURE_HUNT'];
 const SURPRISE_EVENTS: ExperienceEvent[] = ['READ_RIDDLE', 'NARRATION_DONE', 'LISTEN', 'LISTEN_END', 'CONTINUE_RIDDLE', 'WHEEL_CHARGE_START', 'WHEEL_CHARGE_CANCELLED', 'WHEEL_CHARGED', 'SPIN', 'SPIN_COMPLETE', 'PLAY_SONG', 'AUDIO_ENDED', 'SKIP_SONG', 'CONTINUE_TO_CLUE', 'START_TREASURE_HUNT'];
 
@@ -25,7 +28,7 @@ describe('ExperienceStateManager', () => {
     const states: string[] = [];
     m.onTransition((to) => states.push(to));
     for (const e of HAPPY) expect(m.dispatch(e)).toBe(true);
-    expect(states).toEqual(STATE_ORDER.slice(1));
+    expect(states).toEqual(CLASSIC_STATES.slice(1));
   });
 
   it('accepts each gesture event only in its own stage', () => {
@@ -36,7 +39,7 @@ describe('ExperienceStateManager', () => {
       SWIPE_UP: 'WAITING_FOR_UPWARD_SWIPE',
       OPEN_GIFT: 'WAITING_FOR_GIFT_OPEN',
     };
-    for (const state of STATE_ORDER) {
+    for (const state of CLASSIC_STATES) {
       for (const [ev, home] of Object.entries(owner)) {
         expect(at(state).can(ev as ExperienceEvent), `${ev} in ${state}`).toBe(state === home);
       }
@@ -64,7 +67,7 @@ describe('ExperienceStateManager', () => {
   });
 
   it('restart works from every stage after the camera step and returns to the tree', () => {
-    for (const s of STATE_ORDER.slice(STATE_ORDER.indexOf('READY'))) {
+    for (const s of CLASSIC_STATES.slice(CLASSIC_STATES.indexOf('READY'))) {
       const m = at(s);
       expect(m.dispatch('RESTART'), s).toBe(true);
       expect(m.state).toBe('READY');
@@ -74,7 +77,7 @@ describe('ExperienceStateManager', () => {
   });
 
   it('exit works from every stage, including while the camera starts', () => {
-    for (const s of STATE_ORDER.slice(1)) {
+    for (const s of CLASSIC_STATES.slice(1)) {
       const m = at(s);
       expect(m.dispatch('EXIT'), s).toBe(true);
       expect(m.state).toBe('IDLE');
@@ -94,7 +97,7 @@ describe('ExperienceStateManager', () => {
 describe('Santa’s surprise (after the gift)', () => {
   it('starts only once the gift has opened', () => {
     expect(at('OPENING_GIFT').dispatch('GIFT_OPENED')).toBe(true);
-    for (const s of STATE_ORDER.slice(0, STATE_ORDER.indexOf('SHOWING_FIRST_RIDDLE'))) {
+    for (const s of CLASSIC_STATES.slice(0, CLASSIC_STATES.indexOf('SHOWING_FIRST_RIDDLE'))) {
       for (const e of SURPRISE_EVENTS) expect(at(s).can(e), `${e} in ${s}`).toBe(false);
     }
   });
@@ -117,7 +120,7 @@ describe('Santa’s surprise (after the gift)', () => {
       CONTINUE_TO_CLUE: ['REVEALING_TROLL'],
       START_TREASURE_HUNT: ['SHOWING_FINAL_RIDDLE', 'READING_FINAL_RIDDLE', 'LISTENING_FINAL_ANSWER'],
     };
-    for (const state of STATE_ORDER) {
+    for (const state of CLASSIC_STATES) {
       for (const [ev, homes] of Object.entries(owner)) {
         expect(at(state).can(ev as ExperienceEvent), `${ev} in ${state}`).toBe(homes.includes(state));
       }
@@ -171,7 +174,7 @@ describe('Santa’s surprise (after the gift)', () => {
   });
 
   it('replay and exit leave every surprise stage', () => {
-    for (const s of STATE_ORDER.slice(STATE_ORDER.indexOf('SHOWING_FIRST_RIDDLE'))) {
+    for (const s of CLASSIC_STATES.slice(CLASSIC_STATES.indexOf('SHOWING_FIRST_RIDDLE'))) {
       const r = at(s);
       expect(r.dispatch('RESTART'), s).toBe(true);
       expect(r.state).toBe('READY');
@@ -185,7 +188,7 @@ describe('Santa’s surprise (after the gift)', () => {
 describe('gestureToEvent (gesture routing)', () => {
   const G: GestureName[] = ['openPalm', 'clockwise', 'swipeUp', 'fist'];
   it('maps every gesture only in its own stage', () => {
-    for (const s of STATE_ORDER) {
+    for (const s of CLASSIC_STATES) {
       for (const g of G) {
         const ev = gestureToEvent(s, g, 10_000, 'pointer');
         const expected =
@@ -335,5 +338,34 @@ describe('full story from real MediaPipe landmarks', () => {
     playWheel('fist_then_open'); // nothing more once released
     expect(events.filter((e) => e === 'release')).toHaveLength(1);
     expect(m.state).toBe('SPINNING_WHEEL');
+  });
+});
+
+describe('family edition', () => {
+  const toCircle: ExperienceEvent[] = ['START', 'CAMERA_READY', 'FIST_DETECTED', 'CHARGE_COMPLETE', 'OPEN_PALM', 'EXPLOSION_COMPLETE', 'CLOCKWISE_ROTATION'];
+
+  it('goes from the circle to the family photo, then ends on the greeting', () => {
+    const fsm = new ExperienceStateManager('family');
+    for (const e of toCircle) expect(fsm.dispatch(e)).toBe(true);
+    expect(fsm.state).toBe('FORMING_FAMILY');
+    fsm.dispatch('FAMILY_SHOWN');
+    expect(fsm.state).toBe('FORMING_MESSAGE');
+    fsm.dispatch('FORMATION_COMPLETE');
+    expect(fsm.state).toBe('GREETING');
+  });
+
+  it('has no way to the gift or the surprise', () => {
+    const fsm = new ExperienceStateManager('family');
+    for (const e of [...toCircle, 'FAMILY_SHOWN', 'FORMATION_COMPLETE'] as ExperienceEvent[]) fsm.dispatch(e);
+    for (const e of ['SWIPE_UP', 'GIFT_REVEALED', 'OPEN_GIFT', 'GIFT_OPENED', 'SPIN', 'PLAY_SONG', 'START_TREASURE_HUNT'] as ExperienceEvent[]) expect(fsm.dispatch(e)).toBe(false);
+    expect(fsm.state).toBe('GREETING');
+    expect(fsm.dispatch('RESTART')).toBe(true);
+    expect(fsm.state).toBe('READY');
+  });
+
+  it('leaves the classic story unchanged', () => {
+    const fsm = new ExperienceStateManager();
+    for (const e of toCircle) fsm.dispatch(e);
+    expect(fsm.state).toBe('FORMING_MESSAGE');
   });
 });

@@ -9,7 +9,8 @@ import { GiftOpenHold } from './giftHold';
 import { handFraming, type FramingHint } from '../tracking/handFraming';
 import { SurpriseController } from '../surprise/SurpriseController';
 import { ExperienceStateManager, isSurprise, isWheelHand, gestureToEvent, stateIndex, type ExperienceState } from './ExperienceStateManager';
-import { clamp, damp, easeInOutCubic } from './math';
+import { EDITION, IS_FAMILY } from './edition';
+import { clamp, damp, easeInOutCubic, smoothstep } from './math';
 import type { PerfSnapshot } from './PerformanceMonitor';
 import { initialGift, saveLocalGift, type GiftConfig, type GiftText } from './giftConfig';
 import { detectQuality, rememberSafeGraphics, type QualitySettings } from './quality';
@@ -74,6 +75,14 @@ const EXPLOSION_SECONDS = 4.2 + PRE_EXPLOSION;
 const GESTURE_FORMATION = 0.85;
 /** Time to finish the remaining formation once the circle completes. */
 const FORMATION_FINISH_SECONDS = 2.2;
+/** Family edition: how much of the photo's snow the circle alone gathers, then the rest, then time to look at it. */
+const GESTURE_FAMILY = 0.6;
+const FAMILY_FINISH_SECONDS = 3;
+const FAMILY_HOLD_SECONDS = 9;
+/** Without the photo by now (slow network), the story goes on to the greeting. */
+const FAMILY_WAIT_SECONDS = 12;
+/** The photo melts into the greeting more slowly than a circle finishes it. */
+const FAMILY_TO_GREETING_SECONDS = 4.5;
 const TEXT_LIFT = 11;
 /** A hand frame older than this is stale: the camera or detector stopped delivering. */
 const STALE_FRAME_MS = 400;
@@ -85,7 +94,7 @@ const STALE_FRAME_MS = 400;
  */
 export class Experience {
   quality: QualitySettings;
-  readonly fsm = new ExperienceStateManager();
+  readonly fsm = new ExperienceStateManager(EDITION);
   /** Replaced by a lighter one when the browser loses the WebGL context (see recoverGraphics). */
   scene: ChristmasScene;
   readonly tracking: HandTrackingManager;
@@ -114,6 +123,10 @@ export class Experience {
 
   private charge = 0;
   private formation = 0;
+  /** Family edition: 0..1 snow gathered into the photo, seconds it has been complete, and the tree presents' size. */
+  private family = 0;
+  private familyHold = 0;
+  private presents = 1;
   private stageTime = 0;
   private toastTimer = 0;
   private disposers: (() => void)[] = [];
@@ -243,6 +256,7 @@ export class Experience {
     if (isSurprise(s)) this.scene.showOpenGift();
     this.scene.setState(s);
     this.scene.setBackdrop(isSurprise(s));
+    this.presents = 1;
     this.connectScene();
     if (!isSurprise(s) && !['IDLE', 'CAMERA_INITIALIZING', 'READY'].includes(s)) this.fsm.dispatch('RESTART');
     this.ui.set({ graphics: 'ok', quality: this.quality.tier });
@@ -254,6 +268,7 @@ export class Experience {
     scene.prepareTypography();
     await scene.warmup();
     if (scene === this.scene) this.ui.set({ loading: false });
+    void scene.loadFamilyPhoto(); // after the first frames, so it never delays the opening
   }
 
   // ------------------------------------------------------------------ lifecycle
@@ -397,7 +412,18 @@ export class Experience {
         this.spin = 0;
         this.scene.prepareTypography(); // match the current screen shape
         break;
+      case 'FORMING_FAMILY':
+        this.audio.formationChime();
+        this.familyHold = 0;
+        this.toast('Clockwise circle — the snow is gathering');
+        break;
       case 'FORMING_MESSAGE':
+        if (IS_FAMILY) {
+          this.audio.sparkle(8);
+          this.spin = 0; // the greeting starts from the photo, not from the hand's circle
+          this.finishRate = 1 / FAMILY_TO_GREETING_SECONDS;
+          break;
+        }
         this.audio.formationChime();
         this.scene.formationBurst();
         // finish the remaining formation smoothly from wherever the hand left it
@@ -427,6 +453,7 @@ export class Experience {
   private resetStory() {
     this.charge = 0;
     this.formation = 0;
+    this.family = 0;
     this.live.charge = 0;
     this.live.rotation = 0;
     this.live.formation = 0;
@@ -520,21 +547,30 @@ export class Experience {
       this.live.rotationTracking = circle.tracking || this.pointer.held;
       // Follow the gesture smoothly: quick to advance, slow to recede when the hand pauses,
       // so particles settle instead of snapping back.
-      const goal = rot * GESTURE_FORMATION;
-      const rate = goal > this.formation ? damp(6, dt) : damp(0.6, dt);
-      this.formation += (goal - this.formation) * rate;
+      const now = IS_FAMILY ? this.family : this.formation;
+      const goal = rot * (IS_FAMILY ? GESTURE_FAMILY : GESTURE_FORMATION);
+      const next = now + (goal - now) * (goal > now ? damp(6, dt) : damp(0.6, dt));
       this.spin += (rot * 3.6 - this.spin) * damp(5, dt);
-      this.scene.setFormation(this.formation);
+      if (IS_FAMILY) {
+        // the snow has nowhere to land until the photo has loaded
+        this.family = this.scene.familyPhoto === 'ready' ? next : 0;
+        this.scene.setFamily(this.family, 0);
+      } else {
+        this.formation = next;
+        this.scene.setFormation(next);
+      }
       this.scene.setSwirl(this.spin);
     }
 
     // ---- golden light trail follows the palm (or the pointer) while the circle is drawn ----
-    if (this.fsm.state === 'WAITING_FOR_CLOCKWISE_ROTATION' || (this.fsm.state === 'FORMING_MESSAGE' && this.stageTime < 0.8)) {
+    if (this.fsm.state === 'WAITING_FOR_CLOCKWISE_ROTATION' || ((this.fsm.state === 'FORMING_MESSAGE' || this.fsm.state === 'FORMING_FAMILY') && this.stageTime < 0.8)) {
       if (this.pointer.held) this.scene.setTrailPoint(this.pointer.screen.x, this.pointer.screen.y);
       else if (frame && snap.handPresent && snap.palm && (snap.pose === 'open' || snap.circle.tracking)) this.scene.setTrailPoint(snap.palm.x, snap.palm.y);
       else if (!snap.handPresent || (frame && snap.pose !== 'open' && !snap.circle.tracking)) this.scene.setTrailPoint(null);
     } else if (this.trailActive) this.scene.setTrailPoint(null);
-    this.trailActive = this.fsm.state === 'WAITING_FOR_CLOCKWISE_ROTATION' || this.fsm.state === 'FORMING_MESSAGE';
+    this.trailActive = this.fsm.state === 'WAITING_FOR_CLOCKWISE_ROTATION' || this.fsm.state === 'FORMING_MESSAGE' || this.fsm.state === 'FORMING_FAMILY';
+
+    if (IS_FAMILY) this.tickFamily(dt);
 
     // ---- typography formation finishes after the gesture ----
     if (this.fsm.state === 'FORMING_MESSAGE') {
@@ -545,8 +581,9 @@ export class Experience {
       if (this.formation >= 1 && this.stageTime > 0.5) this.fsm.dispatch('FORMATION_COMPLETE');
     }
     // thin and dim the snowfall while the greeting forms and is read (readability + frame time)
-    const textStage = this.fsm.state === 'WAITING_FOR_CLOCKWISE_ROTATION' || this.fsm.state === 'FORMING_MESSAGE' || this.fsm.state === 'WAITING_FOR_UPWARD_SWIPE';
-    const goal = textStage ? (this.fsm.state === 'WAITING_FOR_CLOCKWISE_ROTATION' ? 0.5 : 1) : 0;
+    const light = this.fsm.state === 'WAITING_FOR_CLOCKWISE_ROTATION' || this.fsm.state === 'FORMING_FAMILY';
+    const textStage = this.fsm.state === 'FORMING_MESSAGE' || this.fsm.state === 'WAITING_FOR_UPWARD_SWIPE' || this.fsm.state === 'GREETING';
+    const goal = textStage ? 1 : light ? 0.5 : 0;
     const next = this.snowReadability + (goal - this.snowReadability) * Math.min(1, dt * 1.5);
     if (Math.abs(next - this.snowReadability) > 1e-3) this.scene.snow.setReadability(next);
     this.snowReadability = next;
@@ -591,6 +628,26 @@ export class Experience {
       this.updateFraming(now);
       this.live.fps = this.scene.fps;
       this.adaptTracking();
+    }
+  }
+
+  /** Family edition: the snow finishes the photo, the photo stays a while, then melts into the greeting. */
+  private tickFamily(dt: number) {
+    const s = this.fsm.state;
+    if (s === 'FORMING_FAMILY') {
+      const photo = this.scene.familyPhoto;
+      if (photo === 'ready') this.family = clamp(this.family + dt * ((1 - GESTURE_FAMILY) / FAMILY_FINISH_SECONDS));
+      if (this.family >= 1) this.familyHold += dt;
+      this.scene.setSwirl(this.spin);
+      this.scene.setFamily(this.family, smoothstep(0.72, 1, this.family));
+      if (this.familyHold > FAMILY_HOLD_SECONDS || photo === 'failed' || (photo === 'loading' && this.stageTime > FAMILY_WAIT_SECONDS)) this.fsm.dispatch('FAMILY_SHOWN');
+    } else if (s === 'FORMING_MESSAGE') this.scene.setFamily(this.family, this.family * (1 - smoothstep(0, 0.35, this.formation)));
+    // the presents around the tree make room for the photo and stay away: this story has no gift
+    const presents = stateIndex(s) >= stateIndex('WAITING_FOR_CLOCKWISE_ROTATION') ? 0 : 1;
+    if (presents !== this.presents) {
+      const next = this.presents + (presents - this.presents) * damp(1.8, dt);
+      this.presents = Math.abs(presents - next) < 0.002 ? presents : next;
+      this.scene.tree.setGiftScale(this.presents);
     }
   }
 

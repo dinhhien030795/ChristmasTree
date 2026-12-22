@@ -72,6 +72,8 @@ export function stageMix(s: ExperienceState): StageMix {
     case 'FORMING_MESSAGE':
     case 'WAITING_FOR_UPWARD_SWIPE':
       return { piano: 0.8, celesta: 0.8, strings: 0.8, music: 0.9, wind: 0.4 };
+    case 'FORMING_FAMILY':
+    case 'GREETING':
     case 'REVEALING_GIFT':
     case 'WAITING_FOR_GIFT_OPEN':
       return { piano: 0.85, celesta: 0.9, strings: 1, music: 0.95, wind: 0.3 };

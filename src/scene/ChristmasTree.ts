@@ -347,6 +347,12 @@ export class ChristmasTree {
     this.burst = v;
   }
 
+  /** Presents around the base sink into the snow (0) while the family photo stands in their place. */
+  setGiftScale(k: number) {
+    this.gifts.visible = k > 0.01;
+    for (const g of this.gifts.children) g.scale.setScalar(Math.max(0.001, k));
+  }
+
   setVisible(v: boolean) {
     this.treeBody.visible = v;
     this.warmLight.visible = v;

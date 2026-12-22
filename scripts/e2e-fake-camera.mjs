@@ -9,6 +9,9 @@
  * clockwise circle, upward swipe, then an open palm held toward the gift. Everything else (camera lifecycle, landmarker,
  * recognizer, state machine, scene, HUD) is the production build. Also exercises exit (camera
  * tracks must stop), wrong-stage gestures, counter-clockwise rejection and console errors.
+ *
+ * XMAS_EDITION=family checks the family edition (npm run build:family, XMAS_DIST=dist-family):
+ * circle -> family photo -> greeting, with no gift and no surprise.
  */
 import http from 'node:http';
 import fs from 'node:fs';
@@ -128,6 +131,7 @@ const waitPhase = async (p, ms = 20000) => {
   await page.waitForFunction((p) => window.__xmas?.fsm.state === p, p, { timeout: ms, polling: 100 });
 };
 const shot = (n) => page.screenshot({ path: path.join(outDir, n), type: 'jpeg', quality: 80 });
+const FAMILY = process.env.XMAS_EDITION === 'family';
 const results = [];
 const check = (name, ok, extra = '') => { results.push({ name, ok }); console.log(ok ? 'PASS' : 'FAIL', name, extra); };
 const sleep = (ms) => page.waitForTimeout(ms);
@@ -190,12 +194,38 @@ await sleep(1500);
 // partial clockwise: formation follows the hand
 await page.evaluate((k) => window.__setCam('circle', { deg: 150, secs: 1.2 * k }), SLOW);
 await sleep(1900 * SLOW);
-const partial = await page.evaluate(() => ({ r: window.__xmas.live.rotation, f: window.__xmas.live.formation }));
+const partial = await page.evaluate((fam) => ({ r: window.__xmas.live.rotation, f: fam ? window.__xmas.scene.particles.uniforms.uFamily.value : window.__xmas.live.formation }), FAMILY);
 await shot('03-circle-partial.jpg');
 check('partial circle shows progress and drives formation', partial.r > 0.15 && partial.f > 0.05 && (await phase()) === 'WAITING_FOR_CLOCKWISE_ROTATION', JSON.stringify(partial));
 await page.evaluate((k) => window.__setCam('circle', { deg: 360, secs: 2 * k }), SLOW);
-await waitPhase('FORMING_MESSAGE', 8000 * SLOW);
+await waitPhase(FAMILY ? 'FORMING_FAMILY' : 'FORMING_MESSAGE', 8000 * SLOW);
 check('clockwise circle gathers the snow', true);
+if (FAMILY) await familyEnding();
+else await giftAndSurprise();
+
+async function familyEnding() {
+  await page.evaluate(() => window.__setCam('none'));
+  check('the family photo has loaded', await page.evaluate(() => window.__xmas.scene.familyPhoto === 'ready'));
+  await page.waitForFunction(() => window.__xmas.scene.particles.uniforms.uFamSolid.value === 1, null, { timeout: 30000 });
+  await sleep(2500);
+  await shot('04-family.jpg');
+  await waitPhase('GREETING', 40000);
+  await sleep(1500);
+  await shot('05-greeting.jpg');
+  check('the photo turns into the greeting', await page.evaluate(() => window.__xmas.live.formation === 1 && !window.__xmas.scene.diorama.group.visible));
+  await page.evaluate((k) => window.__setCam('swipe', { speed: 1.8 / Math.sqrt(k) }), SLOW);
+  await sleep(3000);
+  await page.evaluate(() => window.__setCam('open'));
+  await sleep(2500);
+  check('no gift and no surprise follow', (await phase()) === 'GREETING' && (await page.evaluate(() => !window.__xmas.scene.gift.group.visible && !document.querySelector('.surprise-layer'))));
+  await page.evaluate(() => window.__setCam('none'));
+  await page.click('.hud-bottom .primary-btn');
+  await waitPhase('READY', 5000);
+  await sleep(1500);
+  check('replay brings the tree and its presents back', await page.evaluate(() => window.__xmas.scene.tree.treeBody.visible && window.__xmas.scene.tree.gifts.visible && window.__xmas.scene.particles.uniforms.uFamily.value === 0));
+}
+
+async function giftAndSurprise() {
 await page.evaluate(() => window.__setCam('open'));
 await waitPhase('WAITING_FOR_UPWARD_SWIPE', 15000);
 await sleep(800);
@@ -374,6 +404,7 @@ check('continue after the failure reaches the reveal', true);
 const consoleNoise = errors.filter((e) => /ERR_FAILED|Failed to load resource/.test(e)).length;
 errors.splice(0, errors.length, ...errors.filter((e) => !/ERR_FAILED|Failed to load resource/.test(e))); // the deliberately blocked YouTube script
 console.log('ignored blocked-YouTube console lines:', consoleNoise);
+}
 
 // restart keeps the camera; exit releases it
 await page.evaluate(() => window.__xmas.restart());
