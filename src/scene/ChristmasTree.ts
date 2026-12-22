@@ -74,6 +74,9 @@ export class ChristmasTree {
   private starMat: THREE.MeshStandardMaterial;
   private garlandMat: THREE.MeshStandardMaterial;
   private charge = 0;
+  /** 0..1 how lit the tree is; eased toward `illumTarget` (lights come up gradually in Stage 1). */
+  private illum = 0.35;
+  private illumTarget = 0.35;
   readonly gifts = new THREE.Group();
 
   constructor(q: QualitySettings, envMap: THREE.Texture) {
@@ -334,6 +337,11 @@ export class ChristmasTree {
     this.charge = v;
   }
 
+  /** Target brightness of the tree's lights (0..1); the change is eased over a few seconds. */
+  setIllumination(v: number) {
+    this.illumTarget = v;
+  }
+
   /** Energy pulse right before the explosion: 0..1, lights the whole tree up beyond full charge. */
   setBurst(v: number) {
     this.burst = v;
@@ -344,20 +352,24 @@ export class ChristmasTree {
     this.warmLight.visible = v;
   }
 
-  update(time: number, pixelRatio: number, fog: THREE.FogExp2) {
+  update(time: number, pixelRatio: number, fog: THREE.FogExp2, dt = 1 / 60) {
+    // lights come up one after another feeling: a slow ease, slower going up than down
+    const rate = this.illumTarget > this.illum ? 0.45 : 1.5;
+    this.illum += (this.illumTarget - this.illum) * (1 - Math.exp(-rate * dt));
+    const lit = this.illum;
     const c = this.charge + this.burst * this.burst * 0.9;
     const pulse = 0.5 + 0.5 * Math.sin(time * (2 + c * 10));
-    this.lights.material.uniforms.uIntensity.value = 0.9 + c * 1.1 + c * pulse * 0.35;
+    this.lights.material.uniforms.uIntensity.value = 0.9 * lit + c * 1.1 + c * pulse * 0.35;
     this.lights.material.uniforms.uTwinkle.value = 0.4 - c * 0.25;
-    this.innerLights.material.uniforms.uIntensity.value = 0.3 + c * 0.7;
+    this.innerLights.material.uniforms.uIntensity.value = 0.3 * lit + c * 0.7;
     this.lights.update(time, pixelRatio, fog);
     this.innerLights.update(time, pixelRatio, fog);
-    this.starMat.emissiveIntensity = 1.6 + c * 2.2 + Math.sin(time * 2) * 0.2;
-    this.garlandMat.emissiveIntensity = 0.2 + c * 0.6;
+    this.starMat.emissiveIntensity = (1.6 + Math.sin(time * 2) * 0.2) * (0.4 + 0.6 * lit) + c * 2.2;
+    this.garlandMat.emissiveIntensity = 0.2 * lit + c * 0.6;
     this.star.rotation.y = time * 0.5;
     this.starGlow.scale.setScalar(3.2 + c * 2.5 + Math.sin(time * 3) * 0.2);
     (this.halo.material as THREE.SpriteMaterial).opacity = 0.05 + c * 0.16;
-    this.warmLight.intensity = 14 + c * 30 + c * pulse * 6;
+    this.warmLight.intensity = 14 * (0.5 + 0.5 * lit) + c * 30 + c * pulse * 6;
   }
 }
 

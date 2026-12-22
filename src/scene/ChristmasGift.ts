@@ -1,13 +1,17 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
-import { clamp, easeOutBack, easeOutCubic, rng, smoothstep } from '../core/math';
+import { clamp, easeInOutCubic, easeOutBack, easeOutCubic, rng, smoothstep } from '../core/math';
 import type { QualitySettings } from '../core/quality';
 import { PALETTE } from './Environment';
 import { addSnowCover } from './materials';
 import { NOISE_GLSL } from './shaders/common';
 import { makeShadowTexture, makeWrappingTexture, sharedGlow } from './textures';
 
-type GiftStyle = 'red' | 'gold' | 'ice' | 'white';
+/** Held breath before the lid lets go (s), and the whole unwrap (s) until the next stage may begin. */
+export const ANTICIPATION = 0.7;
+export const OPEN_SECONDS = 3.8;
+
+type GiftStyle = 'red' | 'gold' | 'ice' | 'white' | 'velvet';
 
 let wrapTex: THREE.Texture | null = null;
 
@@ -19,44 +23,59 @@ export function buildGiftBox(opts: { size: number; style: GiftStyle; envMap: THR
   const lid = new THREE.Group();
 
   if (opts.style === 'red' && !wrapTex) wrapTex = makeWrappingTexture();
+  const velvet = opts.style === 'velvet';
   const paperColor: Record<GiftStyle, THREE.Color> = {
     red: new THREE.Color('#ffffff'),
     gold: new THREE.Color('#d8b06a'),
     ice: new THREE.Color('#cfe6fb'),
     white: PALETTE.warmWhite.clone(),
+    velvet: new THREE.Color('#6a0b1a'),
   };
   const ribbonColor: Record<GiftStyle, THREE.Color> = {
     red: PALETTE.gold.clone(),
     gold: PALETTE.red.clone(),
     ice: new THREE.Color('#e9eef5'),
     white: PALETTE.red.clone(),
+    velvet: new THREE.Color('#e6c68c'), // champagne gold satin
   };
   const paper = addSnowCover(
-    new THREE.MeshPhysicalMaterial({
-      color: paperColor[opts.style],
-      map: opts.style === 'red' ? wrapTex : null,
-      roughness: opts.style === 'gold' ? 0.3 : 0.48,
-      metalness: opts.style === 'gold' ? 0.6 : 0.05,
-      sheen: 0.7,
-      sheenColor: new THREE.Color('#ffd7a0'),
-      clearcoat: 0.35,
-      clearcoatRoughness: 0.4,
-      envMap: opts.envMap,
-      envMapIntensity: 0.9,
-    }),
-    { amount: 0.3, scale: 5 / s, sparkle: 1.5 },
+    velvet
+      ? // deep red velvet: matte body, soft sheen that brightens at grazing angles
+        new THREE.MeshPhysicalMaterial({
+          color: paperColor.velvet,
+          roughness: 0.86,
+          metalness: 0,
+          sheen: 1,
+          sheenRoughness: 0.42,
+          sheenColor: new THREE.Color('#ff6d7c'),
+          envMap: opts.envMap,
+          envMapIntensity: 0.5,
+        })
+      : new THREE.MeshPhysicalMaterial({
+          color: paperColor[opts.style],
+          map: opts.style === 'red' ? wrapTex : null,
+          roughness: opts.style === 'gold' ? 0.3 : 0.48,
+          metalness: opts.style === 'gold' ? 0.6 : 0.05,
+          sheen: 0.7,
+          sheenColor: new THREE.Color('#ffd7a0'),
+          clearcoat: 0.35,
+          clearcoatRoughness: 0.4,
+          envMap: opts.envMap,
+          envMapIntensity: 0.9,
+        }),
+    velvet ? { amount: 0.42, scale: 4 / s, sparkle: 1.2 } : { amount: 0.3, scale: 5 / s, sparkle: 1.5 },
   );
   if (wrapTex && opts.style === 'red') {
     paper.map = wrapTex;
   }
   const ribbon = new THREE.MeshStandardMaterial({
     color: ribbonColor[opts.style],
-    metalness: opts.style === 'red' ? 0.95 : 0.4,
-    roughness: 0.22,
+    metalness: velvet ? 0.6 : opts.style === 'red' ? 0.95 : 0.4,
+    roughness: velvet ? 0.3 : 0.22,
     emissive: ribbonColor[opts.style],
-    emissiveIntensity: opts.hero ? 0.35 : 0.08,
+    emissiveIntensity: velvet ? 0.1 : opts.hero ? 0.35 : 0.08,
     envMap: opts.envMap,
-    envMapIntensity: 1.4,
+    envMapIntensity: velvet ? 1.2 : 1.4,
   });
 
   const bodyH = s * 0.82;
@@ -77,6 +96,9 @@ export function buildGiftBox(opts: { size: number; style: GiftStyle; envMap: THR
   lidBand2.rotation.y = Math.PI / 2;
   lid.add(lidBand1, lidBand2);
 
+  if (velvet) {
+    addSatinBow(lid, ribbon, s, lidH, rw);
+  } else {
   // Bow: two looped ribbons + tails + knot
   const loopGeo = new THREE.TorusGeometry(s * 0.2, s * 0.04, 10, opts.detail === 'high' ? 40 : 20);
   loopGeo.scale(1, 0.62, 2.0);
@@ -94,6 +116,7 @@ export function buildGiftBox(opts: { size: number; style: GiftStyle; envMap: THR
   knot.scale.set(1, 0.8, 1.1);
   knot.position.y = lidH / 2 + s * 0.05;
   lid.add(knot);
+  }
 
   group.add(body, band1, band2, lid);
   group.traverse((o) => {
@@ -104,6 +127,75 @@ export function buildGiftBox(opts: { size: number; style: GiftStyle; envMap: THR
     }
   });
   return { group, lid, ribbon, paper, bands: [band1, band2], height: bodyH + lidH };
+}
+
+/**
+ * A detailed satin bow: four flat ribbon loops (two large, two small) and two tails with
+ * notched-looking tapered ends, each a thin rectangle swept along a curve, plus a wrapped knot.
+ * ~5k triangles.
+ */
+function addSatinBow(lid: THREE.Group, mat: THREE.Material, s: number, lidH: number, rw: number) {
+  const bow = new THREE.Group();
+  bow.position.y = lidH / 2 + s * 0.012;
+  const band = (w: number, t: number) => {
+    const sh = new THREE.Shape();
+    sh.moveTo(-t / 2, -w / 2);
+    sh.lineTo(t / 2, -w / 2);
+    sh.lineTo(t / 2, w / 2);
+    sh.lineTo(-t / 2, w / 2);
+    sh.closePath();
+    return sh;
+  };
+  // a teardrop loop leaving the knot, rising and coming back
+  const loop = (len: number, rise: number, steps: number) =>
+    new THREE.CatmullRomCurve3(
+      [
+        new THREE.Vector3(0, 0, 0),
+        new THREE.Vector3(len * 0.35, rise * 0.75, len * 0.12),
+        new THREE.Vector3(len * 0.85, rise * 1.0, len * 0.05),
+        new THREE.Vector3(len * 1.0, rise * 0.55, -len * 0.04),
+        new THREE.Vector3(len * 0.7, rise * 0.12, -len * 0.06),
+        new THREE.Vector3(len * 0.25, rise * 0.05, -len * 0.02),
+      ],
+      true,
+      'centripetal',
+    ).getSpacedPoints(steps);
+  const sweep = (pts: THREE.Vector3[], closed: boolean, w: number) => {
+    const curve = new THREE.CatmullRomCurve3(pts, closed, 'centripetal');
+    return new THREE.ExtrudeGeometry(band(w, s * 0.014), { steps: closed ? 56 : 28, bevelEnabled: false, extrudePath: curve });
+  };
+  const loops: [number, number, number, number, number][] = [
+    // side, length, rise, yaw, width
+    [1, s * 0.36, s * 0.2, 0.18, rw * 0.92],
+    [-1, s * 0.36, s * 0.2, -0.18, rw * 0.92],
+    [1, s * 0.24, s * 0.17, -0.55, rw * 0.8],
+    [-1, s * 0.24, s * 0.17, 0.55, rw * 0.8],
+  ];
+  for (const [side, len, rise, yaw, w] of loops) {
+    const g = sweep(loop(len, rise, 24), true, w);
+    const m = new THREE.Mesh(g, mat);
+    m.rotation.y = side < 0 ? Math.PI + yaw : yaw;
+    bow.add(m);
+  }
+  // tails: fall from the knot across the lid and over its front edge
+  for (const side of [-1, 1]) {
+    const pts = [
+      new THREE.Vector3(0, 0, 0),
+      new THREE.Vector3(side * s * 0.06, -s * 0.01, s * 0.16),
+      new THREE.Vector3(side * s * 0.13, -s * 0.015, s * 0.38),
+      new THREE.Vector3(side * s * 0.17, -s * 0.06, s * 0.53),
+      new THREE.Vector3(side * s * 0.19, -s * 0.2, s * 0.56),
+    ];
+    const g = sweep(pts, false, rw * 0.78);
+    bow.add(new THREE.Mesh(g, mat));
+  }
+  // knot: a short wrapped band
+  const knot = new THREE.Mesh(new THREE.CylinderGeometry(s * 0.06, s * 0.065, rw * 0.95, 20, 1), mat);
+  knot.rotation.z = Math.PI / 2;
+  knot.scale.set(1, 1, 0.75);
+  knot.position.y = s * 0.035;
+  bow.add(knot);
+  lid.add(bow);
 }
 
 /**
@@ -119,31 +211,28 @@ export class ChristmasGift {
   private halo: THREE.Sprite;
   private light: THREE.PointLight;
   private shadow: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial>;
-  private edges: THREE.LineSegments<THREE.EdgesGeometry, THREE.LineBasicMaterial>;
+  private seam: THREE.Mesh<THREE.BoxGeometry, THREE.MeshBasicMaterial>;
   private revealStart = -1;
   private openStart = -1;
   private tension = 0;
   private flash: THREE.Sprite;
   private minis: { obj: THREE.Object3D; end: THREE.Vector3; delay: number; spin: number; scale: number }[] = [];
   private miniGroup = new THREE.Group();
-  private greeting: THREE.Mesh | null = null;
-  private greetingHolder = new THREE.Group();
-  private greetingBackdrop: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial>;
   readonly size = 2.3;
 
   constructor(q: QualitySettings, envMap: THREE.Texture) {
-    this.box = buildGiftBox({ size: this.size, style: 'red', envMap, shadows: q.shadows, detail: 'high', hero: true });
+    this.box = buildGiftBox({ size: this.size, style: 'velvet', envMap, shadows: q.shadows, detail: 'high', hero: true });
     this.box.group.position.y = 0;
     this.holder.add(this.box.group);
     this.group.add(this.holder);
 
-    // glowing edges on the lid rim
-    const edgeGeo = new THREE.EdgesGeometry(new THREE.BoxGeometry(this.size * 1.065, this.size * 0.185, this.size * 1.065));
-    this.edges = new THREE.LineSegments(
-      edgeGeo,
-      new THREE.LineBasicMaterial({ color: new THREE.Color(2.2, 1.6, 0.7), transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false }),
+    // warm light escaping through the seam under the lid (brightens as the user opens it)
+    this.seam = new THREE.Mesh(
+      new THREE.BoxGeometry(this.size * 1.004, this.size * 0.05, this.size * 1.004),
+      new THREE.MeshBasicMaterial({ color: new THREE.Color(2.4, 1.6, 0.75), transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false }),
     );
-    this.box.lid.add(this.edges);
+    this.seam.position.y = this.size * 0.82;
+    this.box.group.add(this.seam);
 
     // sparkles (GPU-animated orbit + rise + ground burst)
     const n = q.tier === 'low' ? 1500 : 4000;
@@ -273,7 +362,7 @@ export class ChristmasGift {
     const starGeo = new THREE.ExtrudeGeometry(starShape, { depth: 0.08, bevelEnabled: true, bevelThickness: 0.03, bevelSize: 0.02, bevelSegments: 2 });
     starGeo.center();
     const starMat = new THREE.MeshStandardMaterial({ color: PALETTE.gold, emissive: new THREE.Color('#ffc861'), emissiveIntensity: 1.4, metalness: 0.8, roughness: 0.3, envMap });
-    const N = q.tier === 'low' ? 9 : 13;
+    const N = q.tier === 'low' ? 5 : 7; // a few keepsakes float out, not a shower
     for (let i = 0; i < N; i++) {
       let obj: THREE.Object3D;
       const kind = i % 3;
@@ -293,35 +382,20 @@ export class ChristmasGift {
       const a = -Math.PI / 2 + ((i + 0.5) / N - 0.5) * Math.PI * 1.7 + (rr() - 0.5) * 0.2;
       const rad = 2.2 + rr() * 1.6;
       const end = new THREE.Vector3(Math.cos(a) * rad * 1.15, 1.6 + rr() * 2.6, -Math.sin(a) * rad * 0.55 + 0.6);
-      this.minis.push({ obj, end, delay: i * 0.06, spin: (rr() - 0.5) * 2, scale: 0.9 + rr() * 0.4 });
+      this.minis.push({ obj, end, delay: i * 0.14, spin: (rr() - 0.5) * 1.2, scale: 0.9 + rr() * 0.3 });
       obj.visible = false;
       this.miniGroup.add(obj);
     }
-    // dark soft plate behind the greeting so it stays legible over the glow
-    {
-      const c = document.createElement('canvas');
-      c.width = c.height = 128;
-      const g = c.getContext('2d')!;
-      const grd = g.createRadialGradient(64, 64, 0, 64, 64, 64);
-      grd.addColorStop(0, 'rgba(4,10,24,0.9)');
-      grd.addColorStop(0.6, 'rgba(4,10,24,0.5)');
-      grd.addColorStop(1, 'rgba(4,10,24,0)');
-      g.fillStyle = grd;
-      g.fillRect(0, 0, 128, 128);
-      this.greetingBackdrop = new THREE.Mesh(
-        new THREE.PlaneGeometry(1, 1),
-        new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(c), transparent: true, opacity: 0, depthWrite: false, fog: false }),
-      );
-      this.greetingBackdrop.position.z = -0.6;
-      this.greetingBackdrop.renderOrder = 2;
-      this.greetingHolder.add(this.greetingBackdrop);
-    }
-    this.group.add(this.miniGroup, this.greetingHolder);
+    this.group.add(this.miniGroup);
 
     this.reset();
   }
 
+  /** 0..1 light pouring out of the box right now (drives a gentle bloom lift). */
+  glow = 0;
+
   reset() {
+    this.glow = 0;
     this.revealStart = -1;
     this.openStart = -1;
     this.tension = 0;
@@ -334,17 +408,6 @@ export class ChristmasGift {
     this.box.lid.scale.setScalar(1);
     this.box.bands.forEach((b) => (b.scale.y = 1));
     for (const m of this.minis) m.obj.visible = false;
-    this.greetingHolder.visible = false;
-  }
-
-  /** The 3D greeting that rises out of the box (built from the script font). */
-  setGreeting(mesh: THREE.Mesh) {
-    if (this.greeting) this.greetingHolder.remove(this.greeting);
-    this.greeting = mesh;
-    this.greetingHolder.add(mesh);
-    mesh.geometry.computeBoundingBox();
-    const bb = mesh.geometry.boundingBox!;
-    this.greetingBackdrop.scale.set((bb.max.x - bb.min.x) * 1.5, (bb.max.y - bb.min.y) * 2.2, 1);
   }
 
   reveal(time: number) {
@@ -356,7 +419,7 @@ export class ChristmasGift {
     this.openStart = time;
   }
 
-  /** 0..1 while the user's fist is closed before unwrapping: the box trembles and glows. */
+  /** 0..1 while the user holds their open palm toward the gift: light leaks out, the lid lifts a little. */
   setTension(v: number) {
     this.tension = v;
   }
@@ -370,7 +433,7 @@ export class ChristmasGift {
   /** 0..1 progress of the unwrap sequence. */
   openProgress(time: number): number {
     if (this.openStart < 0) return 0;
-    return clamp((time - this.openStart) / 5.0);
+    return clamp((time - this.openStart) / OPEN_SECONDS);
   }
 
   update(time: number, pixelRatio: number) {
@@ -380,39 +443,49 @@ export class ChristmasGift {
     const rise = easeOutBack(clamp((t - 0.5) / 2.4), 1.2);
     const float = smoothstep(2.9, 4.0, t);
     const bob = Math.sin(time * 1.3) * 0.12 * float;
-    const shake = this.tension * 0.04 + (ot >= 0 && ot < 0.6 ? (0.6 - ot) * 0.12 : 0);
+    // anticipation: no jitter, just a held breath. The box leans in slowly as the palm holds,
+    // then gives one soft shiver (low frequency, small, decaying) right before the lid lets go.
+    const shiver = ot >= 0 && ot < ANTICIPATION ? Math.sin(ot * 26) * 0.018 * Math.sin((ot / ANTICIPATION) * Math.PI) : 0;
     this.holder.position.set(
-      Math.sin(time * 47) * shake,
-      -3.6 + rise * 3.6 + float * 0.45 + bob,
-      Math.cos(time * 53) * shake * 0.5,
+      shiver,
+      -3.6 + rise * 3.6 + float * 0.45 + bob - smoothstep(0, ANTICIPATION, ot) * 0.06 * (1 - smoothstep(ANTICIPATION, ANTICIPATION + 0.5, ot)),
+      0,
     );
     this.holder.rotation.y = -1.6 + easeOutCubic(clamp((t - 0.5) / 3.0)) * 1.95 + Math.sin(time * 0.4) * 0.08 * float;
-    // anticipation squash just before the lid pops
-    const squash = ot >= 0 ? Math.sin(clamp(ot / 0.6) * Math.PI) * 0.06 : 0;
+    // gather (slight squash) during the held breath, release as the lid lifts
+    const squash = ot >= 0 ? Math.sin(clamp(ot / (ANTICIPATION + 0.3)) * Math.PI) * 0.035 : this.tension * 0.012;
     this.holder.scale.set(1 + squash, 1 - squash, 1 + squash);
     const top = this.holder.position.y + this.size * 1.0;
 
-    const glow = 0.35 + smoothstep(2.5, 4, t) * 0.35 + this.tension * 0.8 + Math.sin(time * 2.4) * 0.1;
-    this.box.ribbon.emissiveIntensity = glow;
-    this.edges.material.opacity = (smoothstep(2.5, 4, t) * 0.5 + this.tension * 0.5) * (0.8 + Math.sin(time * 3) * 0.2);
+    // controlled glow: the satin catches a little light; the seam glows as the gift is about to open
+    this.box.ribbon.emissiveIntensity = 0.08 + smoothstep(2.5, 4, t) * 0.08 + this.tension * 0.25;
+    const breathe = 0.85 + Math.sin(time * 2.2) * 0.15;
+    // the seam brightens through the held breath, then hands over to the light from inside
+    const seamOpen = ot >= 0 ? smoothstep(0, ANTICIPATION, ot) * (1 - smoothstep(ANTICIPATION + 0.2, ANTICIPATION + 0.9, ot)) : 0;
+    this.seam.material.opacity = (smoothstep(3, 4.2, t) * 0.25 + this.tension * 0.75) * breathe * (1 - seamOpen) + seamOpen * 0.7;
 
     // ---- unwrap: ribbons untie, lid flies off, burst of light, presents + greeting come out ----
     let beam = 0;
     let flash = 0;
     if (ot >= 0) {
-      const untie = clamp((ot - 0.2) / 0.5);
-      this.box.bands.forEach((b) => (b.scale.y = Math.max(0.001, 1 - untie)));
-      const lt = clamp((ot - 0.55) / 2.2);
+      // the ribbon stays on the box (it was tied around the lid's bow); only the lid comes away
+      // the lid: a small lift ("unsticking"), then it rises on a slow arc, tilting back like a
+      // hinge giving way, and drifts up and behind; it fades only once it is out of the way
+      const unstick = smoothstep(ANTICIPATION - 0.25, ANTICIPATION, ot) * 0.06;
+      const lt = clamp((ot - ANTICIPATION) / 2.4);
+      const e = easeInOutCubic(lt);
       const lid = this.box.lid;
-      lid.position.set(lt * 1.6, this.size * 0.89 + easeOutCubic(lt) * 4.2 - lt * lt * 1.5, -lt * 1.2);
-      lid.rotation.set(lt * 2.2, lt * 1.4, -lt * 3.2);
-      lid.scale.setScalar(Math.max(0.001, 1 - smoothstep(0.6, 1, lt)));
+      lid.position.set(e * 1.1, this.size * 0.89 + unstick + e * 2.4 + Math.sin(e * Math.PI) * 0.4, -e * 2.2);
+      lid.rotation.set(-easeOutCubic(lt) * 1.05, e * 0.3, e * 0.22);
+      lid.scale.setScalar(Math.max(0.001, 1 - smoothstep(0.75, 1, lt)));
       lid.visible = lt < 1;
-      flash = Math.exp(-Math.max(0, ot - 0.6) * 3.0) * smoothstep(0.5, 0.65, ot);
-      beam = smoothstep(0.55, 1.1, ot) * (0.55 - smoothstep(2.2, 4.5, ot) * 0.45);
+      // warm light from inside: a soft bloom (never a white-out), then a beam that settles low
+      const lightIn = ot - ANTICIPATION;
+      flash = smoothstep(0, 0.35, lightIn) * Math.exp(-Math.max(0, lightIn - 0.35) * 1.6);
+      beam = smoothstep(0.05, 1.2, lightIn) * (0.42 - smoothstep(1.8, 3.6, lightIn) * 0.24);
 
       for (const m of this.minis) {
-        const k = clamp((ot - 0.75 - m.delay) / 1.5);
+        const k = clamp((ot - ANTICIPATION - 0.5 - m.delay) / 2.0);
         m.obj.visible = k > 0;
         if (k <= 0) continue;
         const e = easeOutCubic(k);
@@ -426,24 +499,16 @@ export class ChristmasGift {
         m.obj.scale.setScalar(m.scale * (0.15 + 0.85 * easeOutBack(k, 1.6)));
       }
 
-      if (this.greeting) {
-        const g = clamp((ot - 1.0) / 2.2);
-        this.greetingHolder.visible = g > 0;
-        const e = easeOutBack(g, 1.3);
-        this.greetingHolder.position.set(0, top + e * 2.9, 0.3);
-        this.greetingHolder.scale.setScalar(0.05 + 0.95 * e);
-        this.greetingHolder.rotation.y = Math.sin(time * 0.5) * 0.08 * g;
-        this.greetingBackdrop.material.opacity = smoothstep(0.3, 1, g) * 0.9;
-      }
     }
     this.flash.position.set(0, top, 0.4);
-    (this.flash.material as THREE.SpriteMaterial).opacity = flash * 1.1;
-    this.flash.scale.setScalar(3 + flash * 9);
+    this.glow = flash;
+    (this.flash.material as THREE.SpriteMaterial).opacity = flash * 0.55;
+    this.flash.scale.setScalar(3 + flash * 4.5);
 
     this.beamMat.uniforms.uTime.value = time;
     this.beamMat.uniforms.uOpacity.value = beam;
     (this.halo.material as THREE.SpriteMaterial).opacity = smoothstep(1.5, 4, t) * 0.14 + this.tension * 0.1 + beam * 0.2;
-    this.light.intensity = smoothstep(0.8, 3.8, t) * 14 + this.tension * 8 + beam * 14;
+    this.light.intensity = smoothstep(0.8, 3.8, t) * 14 + this.tension * 8 + beam * 16 + flash * 6;
     this.shadow.material.opacity = smoothstep(0.6, 2.2, t) * (0.65 - float * 0.2);
     this.shadow.scale.setScalar(1 + float * 0.15);
     const u = this.sparkles.material.uniforms;
@@ -451,8 +516,10 @@ export class ChristmasGift {
     u.uReveal.value = t - 0.6;
     u.uPixelRatio.value = pixelRatio;
     // once unwrapped, calm the fountain so the greeting reads clearly
-    u.uStrength.value = smoothstep(0.4, 1.0, t) * (ot >= 0 ? 1 - smoothstep(2.6, 4.2, ot) * 0.75 : 1);
-    u.uOpen.value = ot >= 0.55 ? ot - 0.55 : -1;
+    // a light drift of sparkles while waiting (not a shower), a little more as it opens, then calm
+    u.uStrength.value = smoothstep(0.4, 1.0, t) * (ot >= 0 ? 0.55 : 0.35) * (ot >= 0 ? 1 - smoothstep(ANTICIPATION + 1.8, ANTICIPATION + 3.4, ot) * 0.75 : 1);
+    // the sparkle fountain answers the light, a beat after the lid lets go
+    u.uOpen.value = ot >= ANTICIPATION + 0.15 ? ot - ANTICIPATION - 0.15 : -1;
     u.uTop.value = top;
   }
 }

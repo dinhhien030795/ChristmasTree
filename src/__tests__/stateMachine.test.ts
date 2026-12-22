@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest';
+import { GiftOpenHold } from '../core/giftHold';
 import { ExperienceStateManager, gestureToEvent, STATE_ORDER, type ExperienceEvent, type ExperienceState, type GestureName } from '../core/ExperienceStateManager';
 import { GestureRecognizer } from '../tracking/GestureRecognizer';
 import { realFrames } from './replay';
 
-const HAPPY: ExperienceEvent[] = ['START', 'CAMERA_READY', 'FIST_DETECTED', 'CHARGE_COMPLETE', 'OPEN_PALM', 'EXPLOSION_COMPLETE', 'CLOCKWISE_ROTATION', 'FORMATION_COMPLETE', 'SWIPE_UP', 'GIFT_REVEALED', 'OPEN_GIFT', 'GIFT_OPENED'];
+const HAPPY: ExperienceEvent[] = ['START', 'CAMERA_READY', 'FIST_DETECTED', 'CHARGE_COMPLETE', 'OPEN_PALM', 'EXPLOSION_COMPLETE', 'CLOCKWISE_ROTATION', 'FORMATION_COMPLETE', 'SWIPE_UP', 'GIFT_REVEALED', 'OPEN_GIFT', 'GIFT_OPENED', 'CONTINUE_RIDDLE', 'SPIN', 'SPIN_COMPLETE', 'PLAY_SONG', 'AUDIO_ENDED', 'CONTINUE_TO_CLUE', 'START_TREASURE_HUNT'];
+const SURPRISE_EVENTS: ExperienceEvent[] = ['CONTINUE_RIDDLE', 'SPIN', 'SPIN_COMPLETE', 'PLAY_SONG', 'AUDIO_ENDED', 'SKIP_SONG', 'CONTINUE_TO_CLUE', 'START_TREASURE_HUNT'];
 
 /** A state machine driven to `target` along the happy path. */
 function at(target: ExperienceState): ExperienceStateManager {
@@ -84,7 +86,72 @@ describe('ExperienceStateManager', () => {
     expect(m.dispatch('CAMERA_UNAVAILABLE')).toBe(true);
     expect(m.state).toBe('READY');
     for (const e of HAPPY.slice(2)) expect(m.dispatch(e)).toBe(true);
-    expect(m.state).toBe('COMPLETED');
+    expect(m.state).toBe('TREASURE_HUNT_READY');
+  });
+});
+
+describe('Santa’s surprise (after the gift)', () => {
+  it('starts only once the gift has opened', () => {
+    expect(at('OPENING_GIFT').dispatch('GIFT_OPENED')).toBe(true);
+    for (const s of STATE_ORDER.slice(0, STATE_ORDER.indexOf('SHOWING_FIRST_RIDDLE'))) {
+      for (const e of SURPRISE_EVENTS) expect(at(s).can(e), `${e} in ${s}`).toBe(false);
+    }
+  });
+
+  it('accepts each button only in its own stage (no skipping ahead)', () => {
+    const owner: Record<string, ExperienceState[]> = {
+      CONTINUE_RIDDLE: ['SHOWING_FIRST_RIDDLE'],
+      SPIN: ['WAITING_FOR_WHEEL'],
+      SPIN_COMPLETE: ['SPINNING_WHEEL'],
+      PLAY_SONG: ['SHOWING_SONG_PRIZE'],
+      AUDIO_ENDED: ['PLAYING_TROLL_SONG'],
+      SKIP_SONG: ['SHOWING_SONG_PRIZE', 'PLAYING_TROLL_SONG'],
+      CONTINUE_TO_CLUE: ['REVEALING_TROLL'],
+      START_TREASURE_HUNT: ['SHOWING_FINAL_RIDDLE'],
+    };
+    for (const state of STATE_ORDER) {
+      for (const [ev, homes] of Object.entries(owner)) {
+        expect(at(state).can(ev as ExperienceEvent), `${ev} in ${state}`).toBe(homes.includes(state));
+      }
+    }
+  });
+
+  it('spins once: a second SPIN (double click) is rejected and the prize comes once', () => {
+    const m = at('WAITING_FOR_WHEEL');
+    const seen: string[] = [];
+    m.onTransition((to) => seen.push(to));
+    expect(m.dispatch('SPIN')).toBe(true);
+    expect(m.dispatch('SPIN')).toBe(false);
+    expect(m.dispatch('SPIN_COMPLETE')).toBe(true);
+    expect(m.dispatch('SPIN_COMPLETE')).toBe(false);
+    expect(m.dispatch('SPIN')).toBe(false);
+    expect(seen).toEqual(['SPINNING_WHEEL', 'SHOWING_SONG_PRIZE']);
+  });
+
+  it('the song stage ends only on AUDIO_ENDED or a confirmed skip', () => {
+    const m = at('PLAYING_TROLL_SONG');
+    expect(m.dispatch('CONTINUE_TO_CLUE')).toBe(false);
+    expect(m.dispatch('AUDIO_ENDED')).toBe(true);
+    expect(m.state).toBe('REVEALING_TROLL');
+    const k = at('PLAYING_TROLL_SONG');
+    expect(k.dispatch('SKIP_SONG')).toBe(true);
+    expect(k.state).toBe('REVEALING_TROLL');
+    // the song could not even load: continue straight from the prize
+    const f = at('SHOWING_SONG_PRIZE');
+    expect(f.dispatch('SKIP_SONG')).toBe(true);
+    expect(f.state).toBe('REVEALING_TROLL');
+    expect(at('REVEALING_TROLL').dispatch('AUDIO_ENDED')).toBe(false);
+  });
+
+  it('replay and exit leave every surprise stage', () => {
+    for (const s of STATE_ORDER.slice(STATE_ORDER.indexOf('SHOWING_FIRST_RIDDLE'))) {
+      const r = at(s);
+      expect(r.dispatch('RESTART'), s).toBe(true);
+      expect(r.state).toBe('READY');
+      const x = at(s);
+      expect(x.dispatch('EXIT'), s).toBe(true);
+      expect(x.state).toBe('IDLE');
+    }
   });
 });
 
@@ -93,7 +160,7 @@ describe('gestureToEvent (gesture routing)', () => {
   it('maps every gesture only in its own stage', () => {
     for (const s of STATE_ORDER) {
       for (const g of G) {
-        const ev = gestureToEvent(s, g, 10_000, true);
+        const ev = gestureToEvent(s, g, 10_000, 'pointer');
         const expected =
           (g === 'openPalm' && s === 'WAITING_FOR_OPEN_PALM' && 'OPEN_PALM') ||
           (g === 'openPalm' && s === 'WAITING_FOR_GIFT_OPEN' && 'OPEN_GIFT') ||
@@ -108,9 +175,10 @@ describe('gestureToEvent (gesture routing)', () => {
     expect(gestureToEvent('WAITING_FOR_CLOCKWISE_ROTATION', 'clockwise', 200)).toBeNull();
     expect(gestureToEvent('WAITING_FOR_UPWARD_SWIPE', 'swipeUp', 300)).toBeNull();
   });
-  it('opens the gift only after the hand closed first', () => {
-    expect(gestureToEvent('WAITING_FOR_GIFT_OPEN', 'openPalm', 5000, false)).toBeNull();
-    expect(gestureToEvent('WAITING_FOR_GIFT_OPEN', 'openPalm', 5000, true)).toBe('OPEN_GIFT');
+  it('a tap opens the gift once it has settled; a hand opening alone does not', () => {
+    expect(gestureToEvent('WAITING_FOR_GIFT_OPEN', 'openPalm', 5000, 'hand')).toBeNull();
+    expect(gestureToEvent('WAITING_FOR_GIFT_OPEN', 'openPalm', 300, 'pointer')).toBeNull();
+    expect(gestureToEvent('WAITING_FOR_GIFT_OPEN', 'openPalm', 5000, 'pointer')).toBe('OPEN_GIFT');
   });
 });
 
@@ -120,16 +188,16 @@ describe('full story from real MediaPipe landmarks', () => {
    * timed transitions (charge, explosion, formation, reveal) dispatched as the app does.
    * Every gesture is also played in the WRONG stage first, which must change nothing.
    */
-  it('reaches COMPLETED, and wrong-stage gestures are ignored', () => {
+  it('reaches the surprise, and wrong-stage gestures are ignored', () => {
     const m = new ExperienceStateManager();
     m.dispatch('START');
     m.dispatch('CAMERA_READY');
     const g = new GestureRecognizer();
     let fsmTime = 0;
     let lastState = m.state;
-    let giftArmed = false;
+    const hold = new GiftOpenHold();
     g.on((e) => {
-      const ev = gestureToEvent(m.state, e, fsmTime, giftArmed);
+      const ev = gestureToEvent(m.state, e, fsmTime);
       if (ev) m.dispatch(ev);
     });
     let clock = 0;
@@ -148,7 +216,9 @@ describe('full story from real MediaPipe landmarks', () => {
         if (fsmTime === 0 && m.state === 'WAITING_FOR_UPWARD_SWIPE') g.resetSwipe();
         // continuous fist -> charging (as Experience.tick does)
         if (m.state === 'READY' && g.snapshot.fistHeld) m.dispatch('FIST_DETECTED');
-        if (m.state === 'WAITING_FOR_GIFT_OPEN' && g.snapshot.fistHeld) giftArmed = true;
+        // hold a still open palm -> unwrap (as Experience.tick does)
+        const sn = g.snapshot;
+        if (m.state === 'WAITING_FOR_GIFT_OPEN' && hold.update(33, fsmTime, sn.pose === 'open', t - sn.lastSeenAt < 180, sn.palm)) m.dispatch('OPEN_GIFT');
       }
       clock += frames[frames.length - 1].t - t0 + 33;
       // hand leaves between takes
@@ -189,11 +259,20 @@ describe('full story from real MediaPipe landmarks', () => {
     m.dispatch('GIFT_REVEALED');
     lastState = m.state;
     fsmTime = 0;
-    play('open_static'); // open alone does not unwrap
+    play('fist_static'); // a fist does not unwrap
+    play('swipe_up_exit'); // a fast-moving open hand does not
+    play('open_static'); // a brief open palm (< hold time) does not
     expect(m.state).toBe('WAITING_FOR_GIFT_OPEN');
-    play('fist_then_open');
+    play('circle_cw'); // an open palm held up for ~2 s (moving gently) does
     expect(m.state).toBe('OPENING_GIFT');
     m.dispatch('GIFT_OPENED');
-    expect(m.state).toBe('COMPLETED');
+    expect(m.state).toBe('SHOWING_FIRST_RIDDLE');
+    // hand gestures mean nothing during the surprise
+    lastState = m.state;
+    fsmTime = 0;
+    play('fist_then_open');
+    play('circle_cw');
+    play('swipe_up_exit');
+    expect(m.state).toBe('SHOWING_FIRST_RIDDLE');
   });
 });

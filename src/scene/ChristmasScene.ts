@@ -13,7 +13,10 @@ import { ChristmasTree } from './ChristmasTree';
 import { ChristmasTypography } from './ChristmasTypography';
 import { CinematicCamera } from './CinematicCamera';
 import { Environment } from './Environment';
+import { ForegroundLayer } from './ForegroundLayer';
+import { LightTrail } from './LightTrail';
 import { ParticleExplosion } from './ParticleExplosion';
+import { SnowGlobe } from './SnowGlobe';
 import { SnowParticleSystem } from './SnowParticleSystem';
 import { makeEnvironmentMap } from './textures';
 
@@ -44,15 +47,20 @@ export type FrameCallback = (dt: number, time: number) => void;
 /** Energy pulse before the tree dissolves (s). */
 export const PRE_EXPLOSION = 0.55;
 
+/** Distance in front of the camera at which the light trail is drawn. */
+const TRAIL_DEPTH = 10;
+
 /**
  * Runtime quality ladder used once the pixel ratio is already at its minimum.
  * Level 0 is the tier's full quality.
  */
-const QUALITY_LADDER = [
-  { particles: 1.0, snow: 1.0, bloomScale: 1.0, bloom: true },
-  { particles: 0.75, snow: 0.6, bloomScale: 1.0, bloom: true },
-  { particles: 0.55, snow: 0.4, bloomScale: 0.6, bloom: true },
-  { particles: 0.4, snow: 0.3, bloomScale: 0.6, bloom: false },
+export const QUALITY_LADDER = [
+  { particles: 1.0, snow: 1.0, bloomScale: 1.0, bloom: true, extras: true },
+  // first, the V4 extras go (foreground branches, trail sparks, snow inside the globe)
+  { particles: 1.0, snow: 0.85, bloomScale: 1.0, bloom: true, extras: false },
+  { particles: 0.75, snow: 0.6, bloomScale: 1.0, bloom: true, extras: false },
+  { particles: 0.55, snow: 0.4, bloomScale: 0.6, bloom: true, extras: false },
+  { particles: 0.4, snow: 0.3, bloomScale: 0.6, bloom: false, extras: false },
 ];
 
 /**
@@ -71,6 +79,13 @@ export class ChristmasScene {
   readonly typography: ChristmasTypography;
   readonly gift: ChristmasGift;
   readonly snow: SnowParticleSystem;
+  readonly foreground: ForegroundLayer;
+  readonly trail: LightTrail;
+  private handStr = 0;
+  private handTarget = 0;
+  private ray = new THREE.Vector3();
+  /** Opening-only keepsake; created on the opening, disposed once the story starts. */
+  globe: SnowGlobe | null = null;
   private composer: EffectComposer;
   private bloom: UnrealBloomPass;
   private bokeh: BokehPass | null = null;
@@ -90,7 +105,6 @@ export class ChristmasScene {
   time = 0;
   fps = 60;
   private envMap: THREE.Texture;
-  private greetingKey = '';
 
   constructor(
     private container: HTMLElement,
@@ -133,6 +147,12 @@ export class ChristmasScene {
     this.gift = new ChristmasGift(q, envMap);
     this.snow = new SnowParticleSystem(q.snowflakes, q.reducedMotion);
     this.scene.add(this.env.group, this.tree.group, this.particles.group, this.typography.group, this.gift.group, this.snow.group);
+    // the camera is part of the graph so camera-attached layers (foreground branches) render
+    this.scene.add(this.cam.camera);
+    this.foreground = new ForegroundLayer(this.cam.camera);
+    this.trail = new LightTrail(q.tier === 'low' ? 0 : 256);
+    this.cam.camera.add(this.trail.group);
+    this.globe = this.makeGlobe();
 
     // ---- post-processing ----
     const w = container.clientWidth;
@@ -148,7 +168,8 @@ export class ChristmasScene {
       this.bokeh = new BokehPass(this.scene, this.cam.camera, { focus: 16, aperture: 0.00012, maxblur: 0.006 });
       this.composer.addPass(this.bokeh);
     }
-    this.bloom = new UnrealBloomPass(new THREE.Vector2(w * q.bloomResolutionScale, h * q.bloomResolutionScale), 0.6, 0.5, 0.86);
+    // controlled glow: lights bloom, snow and lettering stay crisp
+    this.bloom = new UnrealBloomPass(new THREE.Vector2(w * q.bloomResolutionScale, h * q.bloomResolutionScale), 0.55, 0.38, 0.88);
     this.composer.addPass(this.bloom);
     this.composer.addPass(new OutputPass());
     this.grade = new ShaderPass(FinalGradeShader);
@@ -219,16 +240,68 @@ export class ChristmasScene {
     const dt = Math.min(0.05, this.clock.getDelta());
     this.time += dt;
     for (const cb of this.frameCallbacks) cb(dt, this.time);
+    if (this.backdrop) {
+      // behind the surprise overlays the scene is a quiet backdrop: draw at most ~24 fps and leave
+      // the quality ladder alone (DOM animation on top would distort its frame-time readings)
+      this.backdropDt += dt;
+      if (this.backdropDt < 1 / 24) return;
+      this.render(this.backdropDt);
+      this.backdropDt = 0;
+      return;
+    }
     this.render(dt);
     this.adaptQuality(dt);
   };
+
+  private backdrop = false;
+  private backdropDt = 0;
+
+  /** Backdrop mode for the DOM overlays: same picture, fewer frames. */
+  setBackdrop(on: boolean) {
+    this.backdrop = on;
+    this.backdropDt = 0;
+  }
+
+  /**
+   * Test/debug helper (?debug=1): stops the loop and advances the scene by `n` fixed steps,
+   * rendering only the last one, so slow software renderers can capture exact frames.
+   */
+  debugStep(n: number, dt = 1 / 30) {
+    this.stop();
+    for (let i = 0; i < n; i++) {
+      this.time += dt;
+      for (const cb of this.frameCallbacks) cb(dt, this.time);
+      if (i === n - 1) this.render(dt);
+      else this.simulate(dt);
+    }
+  }
+
+  /** Advances animation state without drawing (used by debugStep). */
+  private updateGlobe(dt: number, t: number, pr: number) {
+    if (!this.globe) return;
+    this.globe.update(dt, t, pr);
+    if (this.globe.done) {
+      this.globe.dispose();
+      this.globe = null;
+    }
+  }
+
+  private simulate(dt: number) {
+    this.cam.update(dt, this.time);
+    this.foreground.update(dt, this.time);
+    this.updateGlobe(dt, this.time, 1);
+    this.tree.update(this.time, this.renderer.getPixelRatio(), this.fog, dt);
+    if (this.explodeStart >= 0 && this.time - this.explodeStart >= 0 && !this.released) this.release();
+  }
 
   private render(dt: number) {
     const t = this.time;
     const pr = this.renderer.getPixelRatio();
     this.cam.update(dt, t);
+    this.foreground.update(dt, t);
+    this.updateGlobe(dt, t, pr);
     this.env.update(t, pr, this.fog);
-    this.tree.update(t, pr, this.fog);
+    this.tree.update(t, pr, this.fog, dt);
     let explodeT = -1;
     if (this.explodeStart >= 0) {
       explodeT = t - this.explodeStart;
@@ -244,8 +317,24 @@ export class ChristmasScene {
     this.typography.update(t, pr);
     this.gift.update(t, pr);
     this.snow.update(t, pr, this.cam.camera);
+    this.trail.update(t, pr);
+    this.handStr += (this.handTarget - this.handStr) * (1 - Math.exp(-dt * (this.handTarget > this.handStr ? 6 : 1.5)));
+    const pu = this.particles.uniforms;
+    pu.uHandStr.value = this.handStr;
+    if (this.handStr > 0.001) {
+      // the hand, seen through the screen, reaches into the snow around the greeting
+      const cam = this.cam.camera;
+      const center = pu.uTextCenter.value as THREE.Vector3;
+      const depth = cam.position.distanceTo(center);
+      const k = depth / TRAIL_DEPTH;
+      (pu.uHand.value as THREE.Vector3).copy(this.trail.hand).multiplyScalar(k).applyMatrix4(cam.matrixWorld);
+      // rotate the velocity into world space (transformDirection would normalise a zero vector to NaN,
+      // and one NaN pixel spreads through the whole bloom chain)
+      const v = pu.uHandVel.value as THREE.Vector3;
+      v.copy(this.trail.handVel).applyQuaternion(cam.quaternion).multiplyScalar(k);
+    }
     this.bloomBoost *= Math.exp(-dt * 1.6);
-    this.bloom.strength = 0.6 + this.bloomBoost;
+    this.bloom.strength = 0.55 + this.bloomBoost + this.gift.glow * 0.12;
     if (this.bokeh) {
       (this.bokeh.uniforms as Record<string, THREE.IUniform>).focus.value = this.cam.focusDistance;
     }
@@ -293,13 +382,34 @@ export class ChristmasScene {
     this.particles.uniforms.uKeep.value = L.particles;
     this.snow.setFraction(L.snow);
     this.bloom.enabled = L.bloom;
+    this.foreground.setEnabled(L.extras);
+    this.trail.setSparks(L.extras);
+    this.globe?.setSnow(L.extras);
     this.onResize();
   }
 
   // ------------------------------------------------------------------ story API
 
+  private makeGlobe() {
+    const snow = this.q.tier === 'low' ? 0 : this.q.tier === 'medium' ? 450 : 600;
+    const g = new SnowGlobe(this.cam.camera, this.q.reducedMotion ? Math.round(snow * 0.5) : snow);
+    g.setSnow(QUALITY_LADDER[this.qualityLevel]?.extras ?? true);
+    return g;
+  }
+
   setState(s: ExperienceState) {
+    if (s === 'IDLE') {
+      // back on the opening while the previous globe is still sliding away: start a fresh one
+      if (this.globe?.leaving) {
+        this.globe.dispose();
+        this.globe = null;
+      }
+      if (!this.globe) this.globe = this.makeGlobe();
+    } else this.globe?.leave();
     this.cam.setState(s);
+    this.foreground.setState(s);
+    // Stage 1: the tree waits softly lit on the opening; its golden lights come up once the story starts
+    this.tree.setIllumination(s === 'IDLE' || s === 'CAMERA_INITIALIZING' ? 0.35 : 1);
   }
 
   setCharge(c: number) {
@@ -352,20 +462,11 @@ export class ChristmasScene {
     this.cam.textWidth = targets.width;
     this.cam.textHeight = targets.height;
     this.cam.refit();
-    const key = aspect < 1.05 ? 'portrait' : 'landscape';
-    if (key !== this.greetingKey) {
-      const g = this.typography.createGreeting(aspect, this.envMap);
-      if (g) {
-        this.gift.setGreeting(g);
-        this.greetingKey = key;
-      }
-    }
   }
 
   openGift() {
+    // no camera jolt and no bloom spike: the gift's own light carries the moment (see ChristmasGift)
     this.gift.open(this.time);
-    this.bloomBoost = 0.5;
-    this.cam.impulse(0.35);
   }
 
   setFormation(p: number) {
@@ -384,8 +485,27 @@ export class ChristmasScene {
     this.bloomBoost = 0.6;
   }
 
+  /**
+   * Golden light trail input: a point on screen (0..1, y down), placed in camera space so the
+   * ribbon is drawn exactly where the user sees their hand. Pass null when there is nothing to follow.
+   */
+  setTrailPoint(x: number | null, y = 0) {
+    if (x === null) {
+      this.trail.lift();
+      this.handTarget = 0;
+      return;
+    }
+    const cam = this.cam.camera;
+    const hh = Math.tan(THREE.MathUtils.degToRad(cam.fov) / 2) * TRAIL_DEPTH;
+    this.ray.set((x * 2 - 1) * hh * cam.aspect, -(y * 2 - 1) * hh, -TRAIL_DEPTH);
+    this.trail.push(this.ray, this.time);
+    this.handTarget = 1;
+  }
+
   setParallax(x: number, y: number) {
     this.cam.setParallax(x, y);
+    this.foreground.setParallax(x, y);
+    this.globe?.setPointer(x, y);
   }
 
   reset() {
@@ -401,6 +521,8 @@ export class ChristmasScene {
     this.typography.setFormation(0);
     this.typography.setLift(0);
     this.gift.reset();
+    this.trail.reset();
+    this.handTarget = 0;
     this.env.setRayOpacity(0.085);
     this.cam.setCharge(0);
   }
@@ -417,6 +539,10 @@ export class ChristmasScene {
       if (Array.isArray(mat)) mat.forEach((x) => x.dispose());
       else mat?.dispose();
     });
+    this.foreground.dispose();
+    this.trail.dispose();
+    this.globe?.dispose();
+    this.envMap.dispose();
     this.composer.dispose();
     this.renderer.dispose();
     this.renderer.domElement.remove();

@@ -19,7 +19,15 @@ export type ExperienceState =
   | 'REVEALING_GIFT'
   | 'WAITING_FOR_GIFT_OPEN'
   | 'OPENING_GIFT'
-  | 'COMPLETED';
+  // V5 "Santa's surprise": DOM overlays after the gift has opened (no hand gestures needed)
+  | 'SHOWING_FIRST_RIDDLE'
+  | 'WAITING_FOR_WHEEL'
+  | 'SPINNING_WHEEL'
+  | 'SHOWING_SONG_PRIZE'
+  | 'PLAYING_TROLL_SONG'
+  | 'REVEALING_TROLL'
+  | 'SHOWING_FINAL_RIDDLE'
+  | 'TREASURE_HUNT_READY';
 
 export type ExperienceEvent =
   | 'START' //               user pressed "Start the magic"
@@ -34,8 +42,16 @@ export type ExperienceEvent =
   | 'FORMATION_COMPLETE' //  typography fully formed
   | 'SWIPE_UP' //            upward swipe detected
   | 'GIFT_REVEALED' //       gift reveal animation finished
-  | 'OPEN_GIFT' //           fist closed, then hand opened again (or tap)
+  | 'OPEN_GIFT' //           open palm held still (or tap)
   | 'GIFT_OPENED' //         unwrap animation finished
+  | 'CONTINUE_RIDDLE' //     first riddle read (CONTINUE)
+  | 'SPIN' //                SPIN pressed (accepted once per round)
+  | 'SPIN_COMPLETE' //       the wheel has come to rest
+  | 'PLAY_SONG' //           PLAY MY PRIZE pressed (a user gesture, so audio may start)
+  | 'AUDIO_ENDED' //         the song's real 'ended' event
+  | 'SKIP_SONG' //           confirmed SKIP, or CONTINUE after the song could not play
+  | 'CONTINUE_TO_CLUE' //    from the troll reveal to the final riddle
+  | 'START_TREASURE_HUNT' // GO FIND YOUR PRESENT
   | 'RESTART' //             replay from the tree (camera stays on)
   | 'EXIT'; //               back to the intro screen, camera released
 
@@ -51,8 +67,15 @@ const FLOW: Record<ExperienceState, Partial<Record<ExperienceEvent, ExperienceSt
   WAITING_FOR_UPWARD_SWIPE: { SWIPE_UP: 'REVEALING_GIFT' },
   REVEALING_GIFT: { GIFT_REVEALED: 'WAITING_FOR_GIFT_OPEN' },
   WAITING_FOR_GIFT_OPEN: { OPEN_GIFT: 'OPENING_GIFT' },
-  OPENING_GIFT: { GIFT_OPENED: 'COMPLETED' },
-  COMPLETED: {},
+  OPENING_GIFT: { GIFT_OPENED: 'SHOWING_FIRST_RIDDLE' },
+  SHOWING_FIRST_RIDDLE: { CONTINUE_RIDDLE: 'WAITING_FOR_WHEEL' },
+  WAITING_FOR_WHEEL: { SPIN: 'SPINNING_WHEEL' },
+  SPINNING_WHEEL: { SPIN_COMPLETE: 'SHOWING_SONG_PRIZE' },
+  SHOWING_SONG_PRIZE: { PLAY_SONG: 'PLAYING_TROLL_SONG', SKIP_SONG: 'REVEALING_TROLL' },
+  PLAYING_TROLL_SONG: { AUDIO_ENDED: 'REVEALING_TROLL', SKIP_SONG: 'REVEALING_TROLL' },
+  REVEALING_TROLL: { CONTINUE_TO_CLUE: 'SHOWING_FINAL_RIDDLE' },
+  SHOWING_FINAL_RIDDLE: { START_TREASURE_HUNT: 'TREASURE_HUNT_READY' },
+  TREASURE_HUNT_READY: {},
 };
 
 /** Events accepted from every state once the camera step is over. */
@@ -123,8 +146,21 @@ export const STATE_ORDER: ExperienceState[] = [
   'REVEALING_GIFT',
   'WAITING_FOR_GIFT_OPEN',
   'OPENING_GIFT',
-  'COMPLETED',
+  'SHOWING_FIRST_RIDDLE',
+  'WAITING_FOR_WHEEL',
+  'SPINNING_WHEEL',
+  'SHOWING_SONG_PRIZE',
+  'PLAYING_TROLL_SONG',
+  'REVEALING_TROLL',
+  'SHOWING_FINAL_RIDDLE',
+  'TREASURE_HUNT_READY',
 ];
+
+/** The surprise stages after the gift: DOM overlays on a quiet 3D backdrop, driven by buttons. */
+export const SURPRISE_STATES: readonly ExperienceState[] = STATE_ORDER.slice(STATE_ORDER.indexOf('SHOWING_FIRST_RIDDLE'));
+export function isSurprise(s: ExperienceState): boolean {
+  return SURPRISE_STATES.includes(s);
+}
 
 export function stateIndex(s: ExperienceState): number {
   return STATE_ORDER.indexOf(s);
@@ -137,19 +173,21 @@ export type GestureName = 'fist' | 'openPalm' | 'clockwise' | 'swipeUp';
 export const GESTURE_SETTLE_MS: Partial<Record<ExperienceState, number>> = {
   WAITING_FOR_CLOCKWISE_ROTATION: 400,
   WAITING_FOR_UPWARD_SWIPE: 500,
+  WAITING_FOR_GIFT_OPEN: 700,
 };
 
 /**
  * Maps a discrete gesture to the state machine event it means in the current state, or null
- * when the gesture means nothing right now (wrong stage, too early, gift not armed yet).
+ * when the gesture means nothing right now (wrong stage, too early).
  * The fist is continuous (held -> charging) and handled per frame, not here.
  */
-export function gestureToEvent(state: ExperienceState, gesture: GestureName, timeInState: number, giftArmed = false): ExperienceEvent | null {
+export function gestureToEvent(state: ExperienceState, gesture: GestureName, timeInState: number, source: 'hand' | 'pointer' = 'hand'): ExperienceEvent | null {
   const settled = timeInState > (GESTURE_SETTLE_MS[state] ?? 0);
   switch (gesture) {
     case 'openPalm':
       if (state === 'WAITING_FOR_OPEN_PALM') return 'OPEN_PALM';
-      if (state === 'WAITING_FOR_GIFT_OPEN' && giftArmed) return 'OPEN_GIFT';
+      // a tap (pointer release) unwraps the gift; the hand holds an open palm instead (see giftHold)
+      if (state === 'WAITING_FOR_GIFT_OPEN' && source === 'pointer' && settled) return 'OPEN_GIFT';
       return null;
     case 'clockwise':
       return state === 'WAITING_FOR_CLOCKWISE_ROTATION' && settled ? 'CLOCKWISE_ROTATION' : null;

@@ -6,7 +6,7 @@
  *
  * getUserMedia is replaced by a canvas stream on which MediaPipe's public sample hand photos
  * (see scripts/record-landmarks/run.mjs) are moved like a person would: fist, open palm,
- * clockwise circle, upward swipe, close + open. Everything else (camera lifecycle, landmarker,
+ * clockwise circle, upward swipe, then an open palm held toward the gift. Everything else (camera lifecycle, landmarker,
  * recognizer, state machine, scene, HUD) is the production build. Also exercises exit (camera
  * tracks must stop), wrong-stage gestures, counter-clockwise rejection and console errors.
  */
@@ -18,7 +18,7 @@ import { createRequire } from 'node:module';
 
 const { chromium } = createRequire(import.meta.url)('playwright');
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const dist = path.join(root, 'dist');
+const dist = process.env.XMAS_DIST ? path.resolve(process.env.XMAS_DIST) : path.join(root, 'dist');
 const imagesDir = path.resolve(process.argv[2] ?? '');
 const outDir = path.resolve(process.argv[3] ?? '/tmp/xmas-e2e');
 fs.mkdirSync(outDir, { recursive: true });
@@ -66,7 +66,7 @@ await page.addInitScript(() => {
   const imgs = {};
   const load = (n, src) => new Promise((r) => { const i = new Image(); i.onload = () => { imgs[n] = i; r(); }; i.src = src; });
   const ready = Promise.all([load('open', '/__img/right_hands.jpg'), load('fist', '/__img/fist.jpg')]);
-  const cam = { mode: 'none', t0: 0, opts: {}, tracksStopped: 0, tracksLive: 0 };
+  const cam = { mode: 'none', t0: 0, opts: {}, tracksStopped: 0, tracksLive: 0, requests: 0 };
   window.__cam = cam;
   window.__setCam = (mode, opts = {}) => { cam.mode = mode; cam.opts = opts; cam.t0 = performance.now(); };
   function hand(kind, x, y, h) {
@@ -105,6 +105,7 @@ await page.addInitScript(() => {
   const orig = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
   navigator.mediaDevices.getUserMedia = async (c) => {
     if (!c?.video) return orig(c);
+    cam.requests++;
     await ready;
     frame();
     const stream = cv.captureStream(30);
@@ -134,7 +135,16 @@ const sleep = (ms) => page.waitForTimeout(ms);
 // SLOW scales the scripted gesture durations so the detector gets realistic sample counts.
 const SLOW = Number(process.env.XMAS_SLOW ?? 1);
 
-await page.click('.primary-btn');
+// opening -> camera explainer -> "Use my camera" (the camera is never requested before this)
+const startWithCamera = async () => {
+  await page.click('.opening .primary-btn');
+  await page.waitForSelector('.camera-step');
+  const asked = await page.evaluate(() => window.__cam.requests ?? 0);
+  await page.click('.camera-step .primary-btn');
+  return asked;
+};
+const requestsBefore = await startWithCamera();
+check('camera is not requested before the user chooses it', requestsBefore === 0, `requests ${requestsBefore}`);
 await waitPhase('READY', 60000);
 check('camera starts and reaches READY', true);
 const perf0 = await page.evaluate(() => window.__xmasPerf());
@@ -152,10 +162,10 @@ console.log('perf', JSON.stringify(await page.evaluate(() => window.__xmasPerf()
 await page.evaluate(() => window.__setCam('fist'));
 await waitPhase('CHARGING', 8000);
 await sleep(700);
+// release early: charge drains back to the tree (released before the slow screenshot, which can
+// take longer than a full charge on a software renderer)
+const charge = await page.evaluate(() => { window.__setCam('none'); return window.__xmas.live.charge; });
 await shot('01-charging.jpg');
-// release early: charge drains back to the tree
-await page.evaluate(() => window.__setCam('none'));
-const charge = await page.evaluate(() => window.__xmas.live.charge);
 check('fist starts charging', charge > 0.1, `charge ${charge.toFixed(2)}`);
 await sleep(3500);
 const drained = await page.evaluate(() => ({ c: window.__xmas.live.charge, s: window.__xmas.fsm.state }));
@@ -217,13 +227,99 @@ check('upward swipe reveals the gift', true);
 await page.evaluate(() => window.__setCam('none'));
 await waitPhase('WAITING_FOR_GIFT_OPEN', 15000);
 await page.evaluate(() => window.__setCam('fist'));
-await sleep(1500);
+await sleep(2000);
+check('a fist does not open the gift', (await phase()) === 'WAITING_FOR_GIFT_OPEN');
+// a quick flash of the open hand (shorter than the hold) does not open it either
 await page.evaluate(() => window.__setCam('open'));
-await waitPhase('OPENING_GIFT', 8000);
-await waitPhase('COMPLETED', 20000);
+await sleep(350);
+await page.evaluate(() => window.__setCam('none'));
 await sleep(1500);
-await shot('05-completed.jpg');
-check('gift opens and the story completes', true);
+check('a brief open palm does not open the gift', (await phase()) === 'WAITING_FOR_GIFT_OPEN');
+await page.evaluate(() => window.__setCam('open'));
+let holdSeen = 0;
+for (let i = 0; i < 40 && (await phase()) === 'WAITING_FOR_GIFT_OPEN'; i++) {
+  holdSeen = Math.max(holdSeen, await page.evaluate(() => window.__xmas.live.giftHold));
+  await sleep(150);
+}
+await waitPhase('OPENING_GIFT', 8000);
+check('holding an open palm fills the ring and opens the gift', holdSeen > 0.2, `hold ${holdSeen.toFixed(2)}`);
+await waitPhase('SHOWING_FIRST_RIDDLE', 20000);
+await sleep(1500);
+await shot('05-first-riddle.jpg');
+check('gift opens into the first riddle', await page.evaluate(() => /Who could I be\?/.test(document.querySelector('.riddle-first')?.textContent ?? '')));
+
+// ---- Santa's surprise (buttons only: mouse clicks here; gestures are ignored) ----
+await page.evaluate(() => {
+  // a stand-in for YouTube's IFrame API (youtube.com is not reachable from this sandbox);
+  // the real-network failure path is exercised in the second round below.
+  window.__yt = { created: 0, destroyed: 0, end: null };
+  window.YT = { Player: function (el, o) {
+    window.__yt.created++;
+    const p = { st: -1, playVideo() { p.st = 1; o.events.onStateChange({ data: 1, target: p }); }, pauseVideo() { p.st = 2; o.events.onStateChange({ data: 2, target: p }); },
+      mute() {}, unMute() {}, setVolume() {}, getDuration: () => 182, getCurrentTime: () => 0, getPlayerState: () => p.st, destroy() { window.__yt.destroyed++; } };
+    window.__yt.end = () => o.events.onStateChange({ data: 0, target: p });
+    setTimeout(() => o.events.onReady({ data: 0, target: p }), 50);
+    return p;
+  } };
+});
+await page.evaluate(() => window.__xmas.fsm.dispatch('SWIPE_UP'));
+check('gestures do nothing during the surprise', (await phase()) === 'SHOWING_FIRST_RIDDLE');
+await page.click('.riddle-first .gold-btn');
+await waitPhase('WAITING_FOR_WHEEL', 3000);
+check('continue leads from the riddle to the wheel', true);
+await page.click('.spin-btn');
+await page.evaluate(() => document.querySelector('.spin-btn')?.click()); // a second, impatient click
+const spin1 = await page.evaluate(() => ({ s: window.__xmas.fsm.state, disabled: document.querySelector('.spin-btn')?.disabled, plan: window.__xmas.surprise.wheel.get().plan }));
+check('spin starts once and the button is disabled while spinning', spin1.s === 'SPINNING_WHEEL' && spin1.disabled === true, JSON.stringify({ s: spin1.s, d: spin1.disabled }));
+await waitPhase('SHOWING_SONG_PRIZE', 12000);
+await sleep(1200);
+await shot('06-prize.jpg');
+const prize = await page.evaluate(() => ({ text: document.querySelector('.prize-card')?.textContent ?? '', yt: window.__yt.created, winners: document.querySelectorAll('.seg-song.winner').length }));
+check('the wheel always lands on the song and shows one prize', spin1.plan?.winner === 'song' && prize.winners === 1 && /CONGRATULATIONS/i.test(prize.text) && /Special Song/i.test(prize.text), prize.text.slice(0, 80));
+check('the song does not load before PLAY MY PRIZE', prize.yt === 0);
+await page.click('.prize-card .gold-btn');
+await waitPhase('PLAYING_TROLL_SONG', 3000);
+await sleep(800);
+const playing = await page.evaluate(() => ({ st: window.__xmas.surprise.song.state.get().status, yt: window.__yt.created }));
+check('PLAY MY PRIZE starts one player', playing.st === 'playing' && playing.yt === 1, JSON.stringify(playing));
+await sleep(3000);
+check('the song stage does not end on a timer', (await phase()) === 'PLAYING_TROLL_SONG');
+await page.evaluate(() => window.__yt.end());
+await waitPhase('REVEALING_TROLL', 3000);
+await sleep(1500);
+await shot('07-trolled.jpg');
+check('ENDED leads to the troll reveal and releases the player', await page.evaluate(() => window.__yt.destroyed === 1 && /trolled/i.test(document.querySelector('.troll-stage')?.textContent ?? '')));
+await page.click('.troll-stage .gold-btn');
+await waitPhase('SHOWING_FINAL_RIDDLE', 3000);
+await page.click('.envelope-stage .gold-btn');
+await sleep(800);
+const verse = await page.evaluate(() => document.querySelector('.riddle-final')?.textContent ?? '');
+check('the final riddle follows the reveal', /little white secret/.test(verse) && /Find me, and Christmas magic becomes real/.test(verse));
+await page.click('.riddle-final .gold-btn');
+await waitPhase('TREASURE_HUNT_READY', 3000);
+await sleep(1200);
+await shot('08-hunt.jpg');
+check('GO FIND YOUR PRESENT starts the hunt', true);
+
+// second round: replay, then the real YouTube failure path (network blocked) and replay mid-song
+await page.click('.hunt-stage .quiet-btn');
+await waitPhase('READY', 5000);
+const clean = await page.evaluate(() => ({ plan: window.__xmas.surprise.wheel.get().plan, song: window.__xmas.surprise.song.state.get().status, overlay: !!document.querySelector('.surprise-layer, .troll-stage, .hunt-stage') }));
+check('replay resets the surprise', clean.plan === null && clean.song === 'idle' && !clean.overlay, JSON.stringify(clean));
+await page.evaluate(() => { delete window.YT; });
+await page.route(/youtube\.com/, (r) => r.abort());
+await page.evaluate(() => { const f = window.__xmas.fsm; for (const e of ['FIST_DETECTED', 'CHARGE_COMPLETE', 'OPEN_PALM', 'EXPLOSION_COMPLETE', 'CLOCKWISE_ROTATION', 'FORMATION_COMPLETE', 'SWIPE_UP', 'GIFT_REVEALED', 'OPEN_GIFT', 'GIFT_OPENED', 'CONTINUE_RIDDLE', 'SPIN']) f.dispatch(e); });
+await waitPhase('SHOWING_SONG_PRIZE', 12000);
+await page.click('.prize-card .gold-btn');
+await page.waitForSelector('.song-fallback', { timeout: 15000 });
+await shot('09-song-fallback.jpg');
+check('when YouTube fails, a fallback offers the link and the reveal', await page.evaluate(() => /YouTube/.test(document.querySelector('.song-fallback')?.textContent ?? '') && window.__xmas.surprise.song.state.get().status === 'error'));
+await page.click('.song-fallback .gold-btn');
+await waitPhase('REVEALING_TROLL', 3000);
+check('continue after the failure reaches the reveal', true);
+const consoleNoise = errors.filter((e) => /ERR_FAILED|Failed to load resource/.test(e)).length;
+errors.splice(0, errors.length, ...errors.filter((e) => !/ERR_FAILED|Failed to load resource/.test(e))); // the deliberately blocked YouTube script
+console.log('ignored blocked-YouTube console lines:', consoleNoise);
 
 // restart keeps the camera; exit releases it
 await page.evaluate(() => window.__xmas.restart());
@@ -234,7 +330,7 @@ await sleep(500);
 const cam = await page.evaluate(() => ({ live: window.__cam.tracksLive, stopped: window.__cam.tracksStopped, running: window.__xmas.tracking.isRunning }));
 check('exit stops every camera track', cam.live === 0 && cam.stopped > 0 && !cam.running, JSON.stringify(cam));
 // start again after exit
-await page.click('.primary-btn');
+await startWithCamera();
 await waitPhase('READY', 30000);
 check('camera restarts after exit', await page.evaluate(() => window.__xmas.tracking.isRunning));
 const perf1 = await page.evaluate(() => window.__xmasPerf());

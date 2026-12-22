@@ -13,6 +13,8 @@ import type { GestureEvent } from './GestureRecognizer';
 export class PointerGestureInput {
   held = false;
   rotationProgress = 0;
+  /** Last pointer position while pressed, 0..1 of the viewport (for the light trail). */
+  readonly screen = { x: 0.5, y: 0.5 };
   private keyRotation = 0;
   // A pointer is precise, so ask for a slightly longer arc than the hand does.
   private circle = new CircleGestureTracker({ targetDeg: 300, minStep: 0.01 });
@@ -52,6 +54,8 @@ export class PointerGestureInput {
     this.held = true;
     this.circle.break();
     this.swipe.reset();
+    this.screen.x = e.clientX / window.innerWidth;
+    this.screen.y = e.clientY / window.innerHeight;
     const p = this.norm(e);
     this.swipe.update(p.x, p.y, e.timeStamp, 0);
     this.emit('fist');
@@ -61,6 +65,8 @@ export class PointerGestureInput {
   private move = (e: PointerEvent) => {
     if (e.pointerId !== this.pointerId) return;
     const now = e.timeStamp; // event time, robust to busy main-thread frames
+    this.screen.x = e.clientX / window.innerWidth;
+    this.screen.y = e.clientY / window.innerHeight;
     const p = this.norm(e);
     this.circle.update(p.x, p.y, 0.1, now, true);
     this.updateRotation();

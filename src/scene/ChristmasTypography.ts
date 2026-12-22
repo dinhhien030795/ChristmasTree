@@ -33,6 +33,7 @@ export class ChristmasTypography {
     uTime: { value: 0 },
     uGold: { value: PALETTE.gold.clone() },
     uIce: { value: PALETTE.ice.clone() },
+    uChampagne: { value: new THREE.Color('#e9c98c') },
   };
   private layoutKey = '';
   private spiral: GoldenSpiral;
@@ -88,23 +89,24 @@ export class ChristmasTypography {
     }
   }
 
-  /** Chooses one or two lines depending on screen shape. */
-  static linesFor(aspect: number): string[] {
-    return aspect < 1.05 ? ['Merry', 'Christmas'] : ['Merry Christmas'];
+  /** The greeting is always a two-line, staggered script lockup. */
+  static linesFor(_aspect: number): string[] {
+    return ['Merry', 'Christmas'];
   }
 
   /** Builds (or reuses) the text geometry for this aspect and samples `n` particle targets. */
   prepare(aspect: number, n: number): TypographyTargets {
     const lines = ChristmasTypography.linesFor(aspect);
-    const key = lines.join('|');
+    const wide = aspect >= 1.05;
+    const key = lines.join('|') + (wide ? '|wide' : '|tall');
     if (key !== this.layoutKey || !this.mesh) {
       this.layoutKey = key;
-      this.buildMesh(lines);
+      this.buildMesh(lines, wide ? 9.6 : 8.2);
     }
     return this.sample(n);
   }
 
-  private buildMesh(lines: string[]) {
+  private buildMesh(lines: string[], width: number) {
     if (this.mesh) {
       this.group.remove(this.mesh);
       this.mesh.geometry.dispose();
@@ -112,7 +114,7 @@ export class ChristmasTypography {
     }
     let geo: THREE.BufferGeometry;
     if (this.font) {
-      geo = this.extrudeLines(this.font, lines);
+      geo = this.extrudeLines(this.font, lines, width);
     } else {
       geo = canvasFallbackGeometry(lines);
     }
@@ -127,14 +129,20 @@ export class ChristmasTypography {
     this.backdrop.scale.set(this.width * 1.6, this.height * 2.6, 1);
   }
 
-  private extrudeLines(font: Font, lines: string[]): THREE.BufferGeometry {
-    const lineWidth = lines.length === 1 ? 13 : 8.2;
-    const lineGap = lines.length === 1 ? 0 : 2.1;
+  /**
+   * Staggered two-line lockup: one font size for both lines (set by the longest), the first line
+   * hangs left and the second sits right, the way a hand-lettered card is composed.
+   */
+  private extrudeLines(font: Font, lines: string[], width: number): THREE.BufferGeometry {
+    const advs = lines.map((l) => font.getAdvanceWidth(l, 1, { kerning: true }));
+    const stagger = lines.length > 1 ? width * 0.14 : 0;
+    const size = (width - stagger) / Math.max(...advs);
+    const lineGap = size * 0.78;
     const shapes: THREE.Shape[] = [];
     lines.forEach((line, li) => {
-      const adv = font.getAdvanceWidth(line, 1, { kerning: true });
-      const size = lineWidth / adv;
-      const offsetX = -lineWidth / 2 + (li === 1 ? 0.4 : li === 0 && lines.length > 1 ? -0.5 : 0);
+      const w = advs[li] * size;
+      // first line left-aligned, last line right-aligned, single line centred
+      const offsetX = lines.length === 1 ? -w / 2 : li === 0 ? -width / 2 : width / 2 - w;
       const offsetY = lines.length === 1 ? 0 : (li === 0 ? 1 : -1) * lineGap * 0.5;
       const path = font.getPath(line, 0, 0, size, { kerning: true });
       shapes.push(...commandsToShapes(path.commands, offsetX, offsetY));
@@ -150,45 +158,6 @@ export class ChristmasTypography {
     geo.center();
     geo.computeVertexNormals();
     return geo;
-  }
-
-  /**
-   * Gold-lit 3D greeting that rises out of the gift. Lines are centred and share
-   * one font size. Returns null if the script font couldn't be loaded.
-   */
-  createGreeting(aspect: number, envMap: THREE.Texture | null): THREE.Mesh | null {
-    const font = this.font;
-    if (!font) return null;
-    const lines = ['Merry Christmas', '& Happy New Year'];
-    const maxWidth = aspect < 1.05 ? 4.6 : 6.4;
-    const maxAdv = Math.max(...lines.map((l) => font.getAdvanceWidth(l, 1, { kerning: true })));
-    const size = maxWidth / maxAdv;
-    const gap = size * 1.05;
-    const shapes: THREE.Shape[] = [];
-    lines.forEach((line, i) => {
-      const w = font.getAdvanceWidth(line, size, { kerning: true });
-      const path = font.getPath(line, 0, 0, size, { kerning: true });
-      shapes.push(...commandsToShapes(path.commands, -w / 2, (lines.length - 1 - i) * gap));
-    });
-    const geo = new THREE.ExtrudeGeometry(shapes, {
-      depth: 0.14,
-      curveSegments: this.q.tier === 'low' ? 4 : 7,
-      bevelEnabled: true,
-      bevelThickness: 0.03,
-      bevelSize: 0.01,
-      bevelSegments: 2,
-    });
-    geo.center();
-    const mat = new THREE.MeshStandardMaterial({
-      color: PALETTE.warmWhite,
-      emissive: PALETTE.gold,
-      emissiveIntensity: 0.75,
-      metalness: 0.2,
-      roughness: 0.35,
-      envMap,
-      envMapIntensity: 1.0,
-    });
-    return new THREE.Mesh(geo, mat);
   }
 
   private sample(n: number): TypographyTargets {
@@ -269,7 +238,7 @@ export class ChristmasTypography {
         .replace(
           '#include <common>',
           `#include <common>
-           uniform float uReveal, uTime; uniform vec3 uGold, uIce;
+           uniform float uReveal, uTime; uniform vec3 uGold, uIce, uChampagne;
            varying vec3 vObjPos; varying vec3 vWN;
            ${NOISE_GLSL}`,
         )
@@ -285,7 +254,10 @@ export class ChristmasTypography {
           '#include <color_fragment>',
           `#include <color_fragment>
            float snowM = smoothstep(0.25, 0.7, vWN.y + (vnoise(vObjPos * 6.0) - 0.5) * 0.6);
-           diffuseColor.rgb = mix(diffuseColor.rgb * vec3(0.92, 0.97, 1.05), vec3(1.0), snowM);`,
+           // ivory faces, champagne-gold sides and bevels, snow resting on top of every stroke
+           float sideM = 1.0 - smoothstep(0.5, 0.85, abs(vWN.z));
+           vec3 ivory = diffuseColor.rgb * vec3(0.97, 0.96, 0.92);
+           diffuseColor.rgb = mix(mix(ivory, uChampagne, sideM * 0.9), vec3(1.0), snowM);`,
         )
         .replace(
           '#include <emissivemap_fragment>',
@@ -296,7 +268,7 @@ export class ChristmasTypography {
            float shimmer = 0.75 + 0.25 * sin(uTime * 1.6 + vObjPos.x * 1.7);
            vec3 cell = floor(vObjPos * 55.0);
            float glint = step(0.992, fract(sin(dot(cell, vec3(12.9898, 78.233, 37.719))) * 43758.5453)) * (0.5 + 0.5 * sin(uTime * 4.0 + cell.x));
-           totalEmissiveRadiance += vec3(1.0, 0.97, 0.9) * 0.55 * uReveal + uIce * fres * 0.7 + uGold * (under * 0.7 + 0.18) * shimmer + vec3(1.6) * glint * snowM + uGold * edgeGlow * 4.0;`,
+           totalEmissiveRadiance += vec3(1.0, 0.96, 0.88) * 0.5 * uReveal * (1.0 - sideM) + uChampagne * sideM * 0.32 * uReveal + uIce * fres * 0.45 + uGold * (under * 0.55 + 0.12) * shimmer + vec3(1.4) * glint * snowM + uGold * edgeGlow * 4.0;`,
         );
     };
     mat.customProgramCacheKey = () => 'xmas-typography';

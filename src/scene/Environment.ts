@@ -29,6 +29,7 @@ export class Environment {
   private skyMat: THREE.ShaderMaterial;
   private rayMat: THREE.ShaderMaterial;
   private groundMat: THREE.MeshStandardMaterial;
+  private distantWindows: GlowPoints | null = null;
 
   constructor(private q: QualitySettings) {
     // ---------- Sky ----------
@@ -124,6 +125,7 @@ export class Environment {
     this.addVillage();
     this.addForest();
     this.addLamps();
+    this.addDistantLayers();
 
     // ---------- Moonlight shafts (fake volumetrics) ----------
     this.rayMat = new THREE.ShaderMaterial({
@@ -374,6 +376,111 @@ export class Environment {
     this.group.add(mesh);
   }
 
+  /**
+   * Background depth: three layered pine ridges and a distant village on a hillside,
+   * with atmospheric perspective baked into flat colours (no lighting, no fog math),
+   * plus a soft haze band at the horizon. ~6 draw calls, a few thousand triangles.
+   */
+  private addDistantLayers() {
+    const r = rng(31);
+    const horizon = new THREE.Color('#1d3766');
+    const navy = new THREE.Color('#081a33');
+    const cone = new THREE.ConeGeometry(1, 1, 7, 1);
+    cone.translate(0, 0.5, 0);
+    // far -> near: lighter (hazier) -> darker
+    const layers = [
+      { radius: 300, spread: 30, count: this.q.tier === 'low' ? 70 : 110, haze: 0.72, h: [26, 44] },
+      { radius: 250, spread: 25, count: this.q.tier === 'low' ? 60 : 95, haze: 0.5, h: [22, 36] },
+      { radius: 205, spread: 20, count: this.q.tier === 'low' ? 50 : 80, haze: 0.3, h: [18, 30] },
+    ];
+    const m = new THREE.Matrix4();
+    const qn = new THREE.Quaternion();
+    const sc = new THREE.Vector3();
+    const p = new THREE.Vector3();
+    layers.forEach((L, li) => {
+      const mat = new THREE.MeshBasicMaterial({ color: navy.clone().lerp(horizon, L.haze), fog: false });
+      const mesh = new THREE.InstancedMesh(cone, mat, L.count);
+      for (let i = 0; i < L.count; i++) {
+        // a wide arc behind the square, leaving the camera side open
+        const a = -Math.PI / 2 + (r() - 0.5) * Math.PI * 1.55;
+        const rad = L.radius + (r() - 0.5) * L.spread;
+        p.set(Math.cos(a) * rad, 0, Math.sin(a) * rad);
+        const ground = THREE.MathUtils.smoothstep(rad, 80, 250) * 9;
+        const hill = Math.sin(a * 3.1 + li) * 5 + Math.sin(a * 7.3 + li * 2) * 2.5;
+        p.y = ground + hill - 2;
+        const hgt = L.h[0] + r() * (L.h[1] - L.h[0]);
+        sc.set(hgt * (0.22 + r() * 0.08), hgt, hgt * 0.25);
+        m.compose(p, qn, sc);
+        mesh.setMatrixAt(i, m);
+      }
+      mesh.frustumCulled = false;
+      mesh.renderOrder = -8 + li;
+      this.group.add(mesh);
+    });
+
+    // distant village on a hillside: dark silhouettes with warm lit windows
+    const hillMat = new THREE.MeshBasicMaterial({ color: navy.clone().lerp(horizon, 0.38), fog: false });
+    const hill = new THREE.Mesh(new THREE.SphereGeometry(1, 24, 10, 0, Math.PI * 2, 0, Math.PI / 2), hillMat);
+    const hillPos = new THREE.Vector3(-70, 4, -215);
+    hill.scale.set(70, 22, 30);
+    hill.position.copy(hillPos);
+    hill.renderOrder = -7;
+    this.group.add(hill);
+    const houses: THREE.BufferGeometry[] = [];
+    const winPos: number[] = [];
+    const winCol: number[] = [];
+    const winSize: number[] = [];
+    for (let i = 0; i < 26; i++) {
+      const u = (r() - 0.5) * 1.7;
+      const v = 0.05 + r() * 0.55;
+      const x = hillPos.x + u * 70 * 0.8;
+      const y = hillPos.y + Math.sqrt(Math.max(0, 1 - u * u * 0.6)) * 22 * (1 - v * 0.9) - 1.2;
+      const z = hillPos.z + 26;
+      const w = 2.4 + r() * 2;
+      const h = 1.8 + r() * 1.6;
+      const box = new THREE.BoxGeometry(w, h, 1.5);
+      box.translate(x, y + h / 2, z);
+      const roof = new THREE.ConeGeometry(w * 0.72, 1.4, 4, 1);
+      roof.rotateY(Math.PI / 4);
+      roof.translate(x, y + h + 0.7, z);
+      houses.push(box.toNonIndexed(), roof.toNonIndexed());
+      box.dispose();
+      roof.dispose();
+      const nw = 1 + Math.floor(r() * 3);
+      for (let k = 0; k < nw; k++) {
+        if (r() < 0.2) continue;
+        winPos.push(x + (k - (nw - 1) / 2) * (w / (nw + 0.5)), y + h * 0.5, z + 0.9);
+        const warm = 0.8 + r() * 0.5;
+        winCol.push(1.0 * warm, 0.66 * warm, 0.3 * warm);
+        winSize.push(1.4 + r() * 0.8);
+      }
+    }
+    const houseMesh = new THREE.Mesh(mergeGeometries(houses), new THREE.MeshBasicMaterial({ color: navy.clone().lerp(horizon, 0.2), fog: false }));
+    houses.forEach((g) => g.dispose());
+    houseMesh.renderOrder = -6;
+    this.group.add(houseMesh);
+    const winGlow = new GlowPoints(new Float32Array(winPos), new Float32Array(winCol), new Float32Array(winSize), { twinkle: 0.12, sizeAttenuation: false });
+    winGlow.renderOrder = -5;
+    this.distantWindows = winGlow;
+    this.group.add(winGlow);
+
+    // soft horizon haze between the ridges (one translucent band, low overdraw)
+    const hazeMat = new THREE.ShaderMaterial({
+      transparent: true,
+      depthWrite: false,
+      fog: false,
+      side: THREE.BackSide,
+      uniforms: { uColor: { value: horizon.clone().lerp(new THREE.Color('#2a4778'), 0.4) } },
+      vertexShader: /* glsl */ `varying float vY; void main(){ vY = uv.y; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+      fragmentShader: /* glsl */ `uniform vec3 uColor; varying float vY;
+        void main(){ float a = pow(1.0 - vY, 2.2) * 0.55; gl_FragColor = vec4(uColor, a); }`,
+    });
+    const haze = new THREE.Mesh(new THREE.CylinderGeometry(228, 228, 34, 48, 1, true), hazeMat);
+    haze.position.y = 17 + 4;
+    haze.renderOrder = -6.5;
+    this.group.add(haze);
+  }
+
   private addLamps() {
     const postGeo = new THREE.CylinderGeometry(0.06, 0.09, 3.4, 8);
     postGeo.translate(0, 1.7, 0);
@@ -416,6 +523,7 @@ export class Environment {
     this.skyMat.uniforms.uTime.value = time;
     this.rayMat.uniforms.uTime.value = time;
     for (const g of this.glowPoints) g.update(time, pixelRatio, fog);
+    this.distantWindows?.update(time, pixelRatio, null);
   }
 
   /** Dim moon shafts during the particle stages so particles read clearly. */

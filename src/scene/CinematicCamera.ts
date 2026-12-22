@@ -13,9 +13,10 @@ interface Shot {
 /**
  * CinematicCamera — shot-based camera direction. Each experience state maps
  * to a framed shot; the camera glides between them with critically-damped
- * smoothing, adds handheld breathing, parallax from the user's hand/pointer,
- * impulse-based shake for the explosion and auto-fits the typography to any
- * aspect ratio (portrait phones included).
+ * smoothing. The opening is one slow dolly toward the village (no orbit);
+ * during gestures the composition holds still (parallax and breathing are
+ * reduced) so the user's hand has a stable reference. Impulse-based shake for
+ * the explosion, and the typography is auto-fitted to any aspect ratio.
  */
 export class CinematicCamera {
   readonly camera: THREE.PerspectiveCamera;
@@ -26,9 +27,13 @@ export class CinematicCamera {
   private shake = 0;
   private parallax = new THREE.Vector2();
   private parallaxTarget = new THREE.Vector2();
-  private orbitAngle = 0;
   private state: ExperienceState = 'IDLE';
   private charge = 0;
+  /** Seconds since the opening shot started (slow dolly toward the village). */
+  private openingTime = 0;
+  // scratch vectors: no allocation in the per-frame update
+  private goalPos = new THREE.Vector3();
+  private goalTarget = new THREE.Vector3();
   textWidth = 13;
   textHeight = 2.4;
 
@@ -38,12 +43,26 @@ export class CinematicCamera {
   ) {
     this.camera = new THREE.PerspectiveCamera(45, aspect, 0.1, 1200);
     this.shot = this.shotFor('IDLE');
+    // start where the opening dolly begins, so the first frame doesn't jump
+    this.pos.copy(this.shot.pos).add(new THREE.Vector3(0, this.reducedMotion ? 0 : 3.2, this.reducedMotion ? 0 : 22));
+    this.target.copy(this.shot.target);
+    this.fov = this.shot.fov;
+    this.camera.fov = this.fov;
+    this.camera.updateProjectionMatrix();
     this.camera.position.copy(this.pos);
+    this.camera.lookAt(this.target);
   }
 
   setState(s: ExperienceState) {
+    if (s === 'IDLE' && this.state !== 'IDLE') this.openingTime = 0;
     this.state = s;
     this.shot = this.shotFor(s);
+  }
+
+  /** True while the user performs a gesture: the composition stays still so the hand has a stable reference. */
+  private gestureStage(): boolean {
+    const s = this.state;
+    return s === 'READY' || s === 'CHARGING' || s === 'WAITING_FOR_OPEN_PALM' || s === 'WAITING_FOR_CLOCKWISE_ROTATION' || s === 'WAITING_FOR_UPWARD_SWIPE' || s === 'WAITING_FOR_GIFT_OPEN';
   }
 
   setCharge(c: number) {
@@ -77,8 +96,10 @@ export class CinematicCamera {
     const treeFit = portrait ? Math.max(17, this.fitDistance(9.5, 14, 50)) : 16;
     switch (s) {
       case 'IDLE':
+        // opening: the end of a slow dolly toward the village square (see update)
+        return { pos: new THREE.Vector3(0, 5.0, treeFit + 13), target: new THREE.Vector3(0, 5.9, 0), fov: portrait ? 50 : 42, lambda: 0.8 };
       case 'CAMERA_INITIALIZING':
-        return { pos: new THREE.Vector3(0, 6.5, treeFit + 9), target: new THREE.Vector3(0, 5.2, 0), fov: 45, lambda: 0.8 };
+        return { pos: new THREE.Vector3(0, 5.2, treeFit + 6), target: new THREE.Vector3(0, 5.2, 0), fov: portrait ? 50 : 44, lambda: 0.9 };
       case 'READY':
         return { pos: new THREE.Vector3(0, 3.6, treeFit + 1), target: new THREE.Vector3(0, 5.2, 0), fov: portrait ? 52 : 45, lambda: 1.2 };
       case 'CHARGING':
@@ -95,12 +116,18 @@ export class CinematicCamera {
         // low angle so the letters sit against the dark sky instead of lit windows
         return { pos: new THREE.Vector3(0, TEXT_CENTER_Y - 2.2, d), target: new THREE.Vector3(0, TEXT_CENTER_Y + 0.4, 0), fov, lambda: 0.7 };
       }
-      case 'OPENING_GIFT':
-      case 'COMPLETED': {
-        // pull back so the presents and the greeting above the box are in frame
+      case 'OPENING_GIFT': {
+        // stay with the box: a slow rise that follows the lid and the light up, no cut, no jolt
+        const fov = portrait ? 54 : 42;
+        const d = portrait ? Math.max(10.5, this.fitDistance(6, 8.5, fov)) : 10.4;
+        return { pos: new THREE.Vector3(0, 3.1, d), target: new THREE.Vector3(0, 1.9, 0), fov, lambda: 0.45 };
+      }
+      default: {
+        // surprise overlays: a quiet backdrop. The open gift and its light sit high in the frame,
+        // leaving the centre and lower half calm for the DOM cards
         const fov = portrait ? 56 : 44;
         const d = portrait ? Math.max(13, this.fitDistance(7.5, 9.5, fov)) : 12.5;
-        return { pos: new THREE.Vector3(0, 3.0, d), target: new THREE.Vector3(0, 3.2, 0), fov, lambda: 0.9 };
+        return { pos: new THREE.Vector3(0, 2.4, d), target: new THREE.Vector3(0, portrait ? -1.2 : -0.9, 0), fov, lambda: 0.35 };
       }
       case 'REVEALING_GIFT':
       case 'WAITING_FOR_GIFT_OPEN': {
@@ -119,39 +146,38 @@ export class CinematicCamera {
 
   update(dt: number, time: number) {
     const shot = this.shot;
-    const goalPos = shot.pos.clone();
-    const goalTarget = shot.target.clone();
+    const goalPos = this.goalPos.copy(shot.pos);
+    const goalTarget = this.goalTarget.copy(shot.target);
 
-    // slow establishing orbit on the intro screen
-    if (this.state === 'IDLE' || this.state === 'CAMERA_INITIALIZING') {
-      this.orbitAngle += dt * (this.reducedMotion ? 0.02 : 0.06);
-      const r = goalPos.z;
-      goalPos.set(Math.sin(this.orbitAngle) * r * 0.45, goalPos.y, Math.cos(this.orbitAngle * 0.8) * r * 0.15 + r * 0.9);
-    } else {
-      this.orbitAngle *= 1 - damp(0.5, dt);
+    // Opening: one slow, intentional dolly from the forest edge toward the square, then hold.
+    // No orbit: the camera moves forward only, easing to a stop.
+    if (this.state === 'IDLE') {
+      this.openingTime += dt;
+      const k = this.reducedMotion ? 1 : 1 - Math.pow(1 - Math.min(1, this.openingTime / 16), 3);
+      goalPos.z += (1 - k) * 22;
+      goalPos.y += (1 - k) * 3.2;
+      goalTarget.y += (1 - k) * 0.6;
     }
     if (this.state === 'CHARGING' || this.state === 'WAITING_FOR_OPEN_PALM') goalPos.z -= this.charge * 1.5;
-    if (this.state === 'WAITING_FOR_CLOCKWISE_ROTATION') {
-      goalPos.x += Math.sin(time * 0.12) * 1.2;
-      goalPos.y += Math.sin(time * 0.17) * 0.4;
-    }
-    if (this.state === 'WAITING_FOR_GIFT_OPEN') goalPos.z -= 0.9 + this.charge * 0.8; // push in, more while the fist is closed
+    if (this.state === 'WAITING_FOR_GIFT_OPEN') goalPos.z -= 0.9 + this.charge * 0.8; // gentle push-in while opening
 
-    // parallax from hand / pointer
-    this.parallax.lerp(this.parallaxTarget, damp(2, dt));
-    const par = this.reducedMotion ? 0.2 : 1;
+    // Parallax from hand / pointer: full on the opening, subtle while a gesture is being made
+    // (a moving camera would fight the user's hand), none for reduced motion.
+    this.parallax.lerp(this.parallaxTarget, damp(this.state === 'IDLE' ? 1.6 : 2, dt));
+    const par = this.reducedMotion ? 0 : this.state === 'IDLE' ? 1.1 : this.gestureStage() ? 0.25 : 0.6;
     goalPos.x += this.parallax.x * 0.9 * par;
     goalPos.y += -this.parallax.y * 0.45 * par;
 
-    const k = damp(shot.lambda, dt);
+    // the opening dolly is applied directly (it is already smooth); shots glide with damping
+    const k = this.state === 'IDLE' && this.openingTime > 0.05 && this.pos.distanceToSquared(goalPos) < 900 ? damp(2.5, dt) : damp(shot.lambda, dt);
     this.pos.lerp(goalPos, k);
     this.target.lerp(goalTarget, k);
     this.fov += (shot.fov - this.fov) * k;
 
-    // breathing handheld motion
-    const breath = this.reducedMotion ? 0 : 1;
-    const bx = Math.sin(time * 0.6) * 0.06 * breath;
-    const by = Math.sin(time * 0.43 + 1.3) * 0.05 * breath;
+    // barely-there handheld breathing (none for reduced motion)
+    const breath = this.reducedMotion ? 0 : this.gestureStage() ? 0.5 : 1;
+    const bx = Math.sin(time * 0.6) * 0.05 * breath;
+    const by = Math.sin(time * 0.43 + 1.3) * 0.04 * breath;
 
     // shake
     this.shake *= Math.exp(-dt * 3.5);

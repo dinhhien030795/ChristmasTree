@@ -1,21 +1,17 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { Experience, UIState } from '../core/Experience';
-import type { ExperienceState } from '../core/ExperienceStateManager';
+import { isSurprise, type ExperienceState } from '../core/ExperienceStateManager';
 import { CameraPreview } from './CameraPreview';
+import { fullscreenSupported, isFullscreen, onFullscreenChange, toggleFullscreen } from './fullscreen';
+import { GiftHoldRing, PersonalizeSheet, useGift } from './GiftCard';
+import { SurpriseLayer } from './Surprise';
 import { Icon } from './icons';
 
 function useUI(exp: Experience): UIState {
   return useSyncExternalStore(exp.ui.subscribe, exp.ui.get, exp.ui.get);
 }
 
-const STEPS: { icon: 'fist' | 'palm' | 'rotate' | 'up'; label: string }[] = [
-  { icon: 'fist', label: 'Charge' },
-  { icon: 'palm', label: 'Release' },
-  { icon: 'rotate', label: 'Gather' },
-  { icon: 'up', label: 'Reveal' },
-];
-
-function instructionFor(phase: ExperienceState, pointer: boolean, giftStep: 'close' | 'open' = 'close'): { icon?: 'fist' | 'palm' | 'rotate' | 'up'; text: string; emphasis?: boolean } | null {
+function instructionFor(phase: ExperienceState, pointer: boolean): { icon?: 'fist' | 'palm' | 'rotate' | 'up'; text: string; emphasis?: boolean } | null {
   switch (phase) {
     case 'CAMERA_INITIALIZING':
       return { text: 'Waking up the camera…' };
@@ -30,24 +26,30 @@ function instructionFor(phase: ExperienceState, pointer: boolean, giftStep: 'clo
     case 'WAITING_FOR_UPWARD_SWIPE':
       return { icon: 'up', text: pointer ? 'Swipe up to reveal your gift' : 'Swipe your open hand upward' };
     case 'WAITING_FOR_GIFT_OPEN':
-      if (pointer) return { icon: 'palm', text: 'Tap to unwrap your gift' };
-      return giftStep === 'close'
-        ? { icon: 'fist', text: 'Close your hand around the gift…' }
-        : { icon: 'palm', text: 'NOW OPEN YOUR HAND TO UNWRAP IT', emphasis: true };
+      return pointer ? { icon: 'palm', text: 'Tap to unwrap your gift' } : { icon: 'palm', text: 'Hold your open palm toward the gift' };
     default:
       return null;
   }
 }
 
+/** Stages that play on their own: the HUD steps back so nothing distracts from the moment. */
+const CINEMATIC: ExperienceState[] = ['EXPLODING', 'FORMING_MESSAGE', 'REVEALING_GIFT', 'OPENING_GIFT'];
+
+const FRAMING_TEXT: Record<string, string> = {
+  close: 'A little farther from the camera',
+  far: 'Come a little closer to the camera',
+  edge: 'Keep your whole hand in view',
+};
+
 export function ExperienceUI({ exp }: { exp: Experience }) {
   const ui = useUI(exp);
   const pointerMode = ui.inputMode === 'pointer';
   const inStory = ui.phase !== 'IDLE';
-  const instr = instructionFor(ui.phase, pointerMode, ui.giftStep);
+  const instr = instructionFor(ui.phase, pointerMode);
 
   return (
-    <div className="ui-layer">
-      {!inStory && <IntroScreen exp={exp} loading={ui.loading} />}
+    <div className={`ui-layer ${CINEMATIC.includes(ui.phase) ? 'cinematic' : ''} ${isSurprise(ui.phase) ? 'surprise' : ''}`}>
+      {!inStory && <IntroScreen exp={exp} ui={ui} />}
 
       {inStory && (
         <>
@@ -55,10 +57,14 @@ export function ExperienceUI({ exp }: { exp: Experience }) {
             <StatusPill ui={ui} />
             {ui.debug && <PerfOverlay exp={exp} />}
             <div className="hud-actions">
-              <IconButton label={ui.muted ? 'Unmute sound' : 'Mute sound'} onClick={() => exp.toggleMute()} icon={ui.muted ? 'muted' : 'sound'} />
+              <SoundControl exp={exp} ui={ui} />
               {ui.cameraStatus === 'live' && (
                 <IconButton label={ui.previewOn ? 'Hide camera preview' : 'Show camera preview'} onClick={() => exp.togglePreview()} icon="camera" active={ui.previewOn} />
               )}
+              {(ui.cameraStatus === 'off' || ui.cameraStatus === 'unavailable') && ui.phase !== 'CAMERA_INITIALIZING' && (
+                <IconButton label="Use the camera (hand gestures)" onClick={() => void exp.retryCamera()} icon="camera" />
+              )}
+              <FullscreenButton />
               {ui.phase !== 'CAMERA_INITIALIZING' && ui.phase !== 'READY' && (
                 <IconButton label="Replay from the tree" onClick={() => exp.restart()} icon="replay" />
               )}
@@ -76,7 +82,7 @@ export function ExperienceUI({ exp }: { exp: Experience }) {
 
           <footer className="hud-bottom">
             {instr && (
-              <div className={`instruction ${instr.emphasis ? 'emphasis' : ''}`} key={ui.phase + ui.inputMode + ui.giftStep} aria-live="polite">
+              <div className={`instruction ${instr.emphasis ? 'emphasis' : ''}`} key={ui.phase + ui.inputMode} aria-live="polite">
                 {instr.icon && (
                   <span className="instruction-icon">
                     <Icon name={instr.icon} />
@@ -88,13 +94,19 @@ export function ExperienceUI({ exp }: { exp: Experience }) {
             {(ui.phase === 'CHARGING' || ui.phase === 'WAITING_FOR_OPEN_PALM') && <ChargeBar exp={exp} />}
             {ui.phase === 'WAITING_FOR_CLOCKWISE_ROTATION' && <CircleProgress exp={exp} pointer={pointerMode} />}
             {ui.phase === 'WAITING_FOR_UPWARD_SWIPE' && !pointerMode && <SwipeMeter exp={exp} />}
+            {ui.phase === 'WAITING_FOR_GIFT_OPEN' && !pointerMode && <GiftHoldRing exp={exp} />}
+            {ui.framing && ui.inputMode === 'hand' && FRAMING_TEXT[ui.framing] && (
+              <div className="framing-hint" role="status" key={ui.framing}>
+                {FRAMING_TEXT[ui.framing]}
+              </div>
+            )}
             {showHandFeedback(ui) && <HandFeedback exp={exp} ui={ui} />}
             {pointerMode && ui.gesture && <div className="gesture-chip">{ui.gesture}</div>}
           </footer>
 
           {ui.previewOn && ui.cameraStatus === 'live' && <CameraPreview exp={exp} />}
 
-          {ui.phase === 'COMPLETED' && <FinalMessage exp={exp} />}
+          {isSurprise(ui.phase) && <SurpriseLayer exp={exp} ui={ui} />}
         </>
       )}
     </div>
@@ -119,28 +131,151 @@ function Notice({ exp, message }: { exp: Experience; message: string }) {
   );
 }
 
-function IntroScreen({ exp, loading }: { exp: Experience; loading: boolean }) {
+type IntroStep = 'opening' | 'camera' | 'personalize';
+
+/**
+ * The opening: an establishing shot of the village with one line of text, nothing asked of the
+ * user yet. The camera is never requested here; "Start" first explains why it is needed and
+ * offers touch / mouse instead.
+ */
+function IntroScreen({ exp, ui }: { exp: Experience; ui: UIState }) {
+  const gift = useGift(exp);
+  const [step, setStep] = useState<IntroStep>('opening');
+  const fromLink = gift.source === 'link';
   return (
-    <div className="intro">
-      <div className="intro-inner">
-        <p className="eyebrow">An interactive winter tale</p>
-        <h1 className="title">
-          <span>CHRISTMAS</span> <span>MAGIC</span>
-        </h1>
-        <p className="subtitle">Make a little magic with your hands.</p>
-        <button className="primary-btn" disabled={loading} onClick={() => exp.start()}>
-          {loading ? 'Preparing the magic…' : 'START THE MAGIC'}
-        </button>
-        <ol className="steps" aria-label="How it works">
-          {STEPS.map((s) => (
-            <li key={s.label}>
-              <Icon name={s.icon} />
-              <span>{s.label}</span>
-            </li>
-          ))}
-        </ol>
-        <p className="privacy">Uses your camera for hand tracking. Video stays on your device. No camera? Touch and mouse work too.</p>
+    <div className={`intro step-${step}`}>
+      <div className="intro-top-actions">
+        <SoundControl exp={exp} ui={ui} />
+        <FullscreenButton />
       </div>
+      {step === 'opening' && (
+        <div className="opening">
+          <div className="opening-message">
+            <p className="eyebrow">Christmas Magic</p>
+            <h1 className="opening-title">
+              <span>A little Christmas magic,</span>{' '}
+              <span>
+                just for you{gift.recipient ? <>, <em className="name">{gift.recipient}</em></> : null}.
+              </span>
+            </h1>
+            {fromLink && gift.sender && <p className="opening-from">with love from {gift.sender}</p>}
+          </div>
+          <div className="opening-actions">
+            <button className="primary-btn" disabled={ui.loading} onClick={() => setStep('camera')}>
+              {ui.loading ? 'Preparing the magic…' : 'Start the Experience'}
+            </button>
+            {!fromLink && (
+              <button className="link-btn quiet" onClick={() => setStep('personalize')}>
+                <Icon name="pen" /> {gift.source === 'local' ? 'Edit your personal gift' : 'Personalize this gift'}
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+      {step === 'camera' && <CameraStep exp={exp} onBack={() => setStep('opening')} />}
+      {step === 'personalize' && <PersonalizeSheet exp={exp} onDone={() => setStep('opening')} />}
+    </div>
+  );
+}
+
+/** Why the camera is needed, how to hold the hand, and a no-camera path. */
+function CameraStep({ exp, onBack }: { exp: Experience; onBack: () => void }) {
+  const first = useRef<HTMLButtonElement>(null);
+  useEffect(() => first.current?.focus(), []);
+  return (
+    <div className="sheet camera-step" role="dialog" aria-modal="true" aria-labelledby="cam-title">
+      <HandIllustration />
+      <h2 id="cam-title">Conduct the magic with your hand</h2>
+      <p className="sheet-text">
+        Your camera follows one hand so you can charge, release and gather the magic. The video is processed on this device and is
+        never recorded or uploaded.
+      </p>
+      <ul className="tips">
+        <li>Hold your hand about an arm’s length from the screen</li>
+        <li>Keep your whole hand in view, with some light on it</li>
+      </ul>
+      <div className="sheet-actions">
+        <button className="primary-btn" ref={first} onClick={() => exp.start()}>
+          <Icon name="camera" /> Use my camera
+        </button>
+        <button className="ghost-btn" onClick={() => exp.startWithoutCamera()}>
+          <Icon name="touch" /> Play with touch or mouse
+        </button>
+      </div>
+      <button className="link-btn quiet back" onClick={onBack}>
+        <Icon name="back" /> Back
+      </button>
+    </div>
+  );
+}
+
+/** A screen with a hand inside a dashed frame at arm's length. */
+function HandIllustration() {
+  return (
+    <svg className="hand-illustration" viewBox="0 0 220 120" aria-hidden>
+      <rect x="54" y="6" width="112" height="76" rx="8" className="hi-screen" />
+      <rect x="64" y="14" width="92" height="60" rx="4" className="hi-frame" />
+      <g transform="translate(92 22) scale(1.5)" className="hi-hand">
+        <path d="M8 13V5.5a1.5 1.5 0 0 1 3 0V12" />
+        <path d="M11 11.5V4a1.5 1.5 0 0 1 3 0v7.5" />
+        <path d="M14 11.5V5.5a1.5 1.5 0 0 1 3 0V13" />
+        <path d="M17 12.5V9a1.5 1.5 0 0 1 3 0v5a7 7 0 0 1-7 7h-1a6 6 0 0 1-5-2.7L4.3 14.6a1.5 1.5 0 0 1 2.4-1.8L8 14.5" />
+      </g>
+      <path d="M96 82 l-6 14 h40 l-6 -14" className="hi-screen" />
+      <path d="M30 108 H190" className="hi-arrow" />
+      <path d="M30 108 l7 -4 M30 108 l7 4 M190 108 l-7 -4 M190 108 l-7 4" className="hi-arrow" />
+      <text x="110" y="104" textAnchor="middle" className="hi-label">
+        about an arm’s length
+      </text>
+    </svg>
+  );
+}
+
+function FullscreenButton() {
+  const [fs, setFs] = useState(isFullscreen());
+  useEffect(() => onFullscreenChange(() => setFs(isFullscreen())), []);
+  if (!fullscreenSupported()) return null;
+  return <IconButton label={fs ? 'Exit full screen' : 'Full screen'} onClick={() => void toggleFullscreen()} icon={fs ? 'shrink' : 'expand'} />;
+}
+
+/** Sound: on/off plus independent music and effects volumes, in a small popover. */
+function SoundControl({ exp, ui }: { exp: Experience; ui: UIState }) {
+  const [open, setOpen] = useState(false);
+  const [vol, setVol] = useState(exp.audio.volumes);
+  const root = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (e: PointerEvent) => !root.current?.contains(e.target as Node) && setOpen(false);
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && setOpen(false);
+    window.addEventListener('pointerdown', onDown);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('pointerdown', onDown);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [open]);
+  const set = (kind: 'music' | 'sfx', v: number) => {
+    exp.setVolume(kind, v);
+    setVol({ ...exp.audio.volumes });
+  };
+  return (
+    <div className="sound-control" ref={root}>
+      <IconButton label="Sound settings" onClick={() => setOpen(!open)} icon={ui.muted ? 'muted' : 'sound'} active={!ui.muted} />
+      {open && (
+        <div className="sound-pop" role="dialog" aria-label="Sound">
+          <button className={`sound-toggle ${ui.muted ? '' : 'on'}`} onClick={() => exp.toggleMute()} aria-pressed={!ui.muted}>
+            <Icon name={ui.muted ? 'muted' : 'sound'} /> {ui.muted ? 'Sound off' : 'Sound on'}
+          </button>
+          <label className="vol">
+            <span>Music</span>
+            <input type="range" min={0} max={1} step={0.05} value={vol.music} disabled={ui.muted} onChange={(e) => set('music', Number(e.target.value))} />
+          </label>
+          <label className="vol">
+            <span>Effects</span>
+            <input type="range" min={0} max={1} step={0.05} value={vol.sfx} disabled={ui.muted} onChange={(e) => set('sfx', Number(e.target.value))} />
+          </label>
+        </div>
+      )}
     </div>
   );
 }
@@ -150,7 +285,7 @@ function StatusPill({ ui }: { ui: UIState }) {
     return (
       <div className="status-pill pointer" role="status">
         <span className="dot" />
-        {ui.cameraStatus === 'off' ? 'Camera off' : 'Touch & mouse mode'}
+        {ui.cameraStatus === 'off' ? 'Touch & mouse' : 'Touch & mouse mode'}
       </div>
     );
   }
@@ -176,7 +311,8 @@ function StatusPill({ ui }: { ui: UIState }) {
 
 function showHandFeedback(ui: UIState) {
   if (ui.inputMode !== 'hand' || ui.cameraStatus !== 'live') return false;
-  return !['COMPLETED', 'REVEALING_GIFT', 'OPENING_GIFT', 'EXPLODING', 'FORMING_MESSAGE', 'CAMERA_INITIALIZING'].includes(ui.phase);
+  if (isSurprise(ui.phase)) return false;
+  return !['REVEALING_GIFT', 'OPENING_GIFT', 'EXPLODING', 'FORMING_MESSAGE', 'CAMERA_INITIALIZING'].includes(ui.phase);
 }
 
 const POSE_LABEL: Record<string, string> = {
@@ -360,23 +496,4 @@ function PerfOverlay({ exp }: { exp: Experience }) {
     return () => clearInterval(t);
   }, [exp]);
   return <pre className="perf-overlay" ref={el} />;
-}
-
-function FinalMessage({ exp }: { exp: Experience }) {
-  const [show, setShow] = useState(false);
-  useEffect(() => {
-    const t = setTimeout(() => setShow(true), 200);
-    return () => clearTimeout(t);
-  }, []);
-  return (
-    <div className={`final ${show ? 'show' : ''}`}>
-      <h2 className="sr-only">Merry Christmas &amp; Happy New Year</h2>
-      <p className="final-sub">May your world be filled with magic and happiness.</p>
-      <div className="final-actions">
-        <button className="ghost-btn" onClick={() => exp.restart()}>
-          <Icon name="replay" /> Make magic again
-        </button>
-      </div>
-    </div>
-  );
 }

@@ -126,6 +126,9 @@ export class ParticleExplosion {
         uTop: { value: TREE.topY },
         uHeight: { value: TREE.height },
         uStarY: { value: starY },
+        uHand: { value: new THREE.Vector3(0, -100, 0) }, // palm in the scene (light-trail stage)
+        uHandVel: { value: new THREE.Vector3() },
+        uHandStr: { value: 0 },
       },
       vertexShader: /* glsl */ `
         attribute vec3 aVel;
@@ -135,7 +138,8 @@ export class ParticleExplosion {
         attribute float aGroup;
         uniform float uTime, uCharge, uExplode, uForm, uLift, uFade, uPixelRatio, uSize, uDensity;
         uniform float uPre, uKeep, uSpin, uTop, uHeight, uStarY;
-        uniform vec3 uCenter, uTextCenter;
+        uniform vec3 uCenter, uTextCenter, uHand, uHandVel;
+        uniform float uHandStr;
         varying vec3 vColor;
         varying float vAlpha;
         varying float vKind;
@@ -199,6 +203,13 @@ export class ParticleExplosion {
             alpha = mix(0.6, 0.75, waiting) * (aGroup > 1.5 && aGroup < 2.5 ? 0.7 : 1.0);
             size *= aGroup < 0.5 ? 0.8 : aGroup < 1.5 ? 1.0 : 1.3;
             size *= 1.0 + isStar * 0.5;
+
+            // ---- the floating snow parts around the moving hand and is swept along its path ----
+            if (uHandStr > 0.001) {
+              vec3 dh = pExpl - uHand;
+              float near = exp(-dot(dh, dh) / 2.4) * uHandStr;
+              pExpl += (uHandVel * 0.05 + normalize(dh + vec3(1e-4)) * 0.45) * near;
+            }
 
             // ---- formation into the typography ----
             p = pExpl;

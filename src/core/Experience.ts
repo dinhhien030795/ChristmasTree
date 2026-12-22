@@ -5,9 +5,13 @@ import type { CircleDirection } from '../tracking/gestureDetectors';
 import type { HandPose } from '../tracking/handFeatures';
 import { CameraError, HandTrackingManager, type HandFrame } from '../tracking/HandTrackingManager';
 import { PointerGestureInput } from '../tracking/PointerGestureInput';
-import { ExperienceStateManager, gestureToEvent, stateIndex, type ExperienceState } from './ExperienceStateManager';
+import { GiftOpenHold } from './giftHold';
+import { handFraming, type FramingHint } from '../tracking/handFraming';
+import { SurpriseController } from '../surprise/SurpriseController';
+import { ExperienceStateManager, isSurprise, gestureToEvent, stateIndex, type ExperienceState } from './ExperienceStateManager';
 import { clamp, damp, easeInOutCubic } from './math';
 import type { PerfSnapshot } from './PerformanceMonitor';
+import { initialGift, saveLocalGift, type GiftConfig, type GiftText } from './giftConfig';
 import { detectQuality, type QualitySettings } from './quality';
 import { Store } from './store';
 
@@ -25,8 +29,8 @@ export interface UIState {
   pose: HandPose;
   gesture: string; // human label of the currently recognized gesture
   recognized: string | null; // short-lived "recognized!" toast
-  giftStep: 'close' | 'open'; // unwrap gesture: close the hand, then open it
   muted: boolean;
+  framing: FramingHint; // too close / too far / partly out of frame (hand mode)
   previewOn: boolean;
   quality: string;
   debug: boolean;
@@ -44,6 +48,7 @@ export interface LiveValues {
   rotationAcceptedAt: number; // performance.now() of the last accepted clockwise movement
   rotationTracking: boolean; // open palm is stable and the circle is being followed
   extension: number[]; // thumb..pinky 0..1
+  giftHold: number; // 0..1 open-palm hold that unwraps the gift
   perf: PerfSnapshot;
 }
 
@@ -72,6 +77,10 @@ export class Experience {
   readonly pointer: PointerGestureInput;
   readonly audio = new AudioManager();
   readonly ui: Store<UIState>;
+  /** Personalisation for the card (local only; see giftConfig.ts). */
+  readonly gift: Store<GiftConfig>;
+  /** Santa's surprise after the gift (riddles, wheel, song, treasure hunt): DOM + audio only. */
+  readonly surprise: SurpriseController;
   readonly live: LiveValues = {
     charge: 0,
     rotation: 0,
@@ -83,6 +92,7 @@ export class Experience {
     rotationAcceptedAt: -Infinity,
     rotationTracking: false,
     extension: [0, 0, 0, 0, 0],
+    giftHold: 0,
     perf: null as unknown as PerfSnapshot,
   };
 
@@ -95,9 +105,11 @@ export class Experience {
   private lastGestureLabelAt = 0;
   lastPointerUse = 0;
   private lastTick = 0;
-  private snowLevel = 1;
-  private giftArmed = false;
-  private giftTension = 0;
+  private snowReadability = 0;
+  private trailActive = false;
+  private giftHold = new GiftOpenHold();
+  private framingCandidate: FramingHint = null;
+  private framingSince = 0;
   private lastHandFrameAt = 0;
   private spin = 0;
   private finishRate = 0.1;
@@ -108,6 +120,8 @@ export class Experience {
     this.scene = new ChristmasScene(container, this.quality);
     this.tracking = new HandTrackingManager(this.quality.handDetectionFps);
     this.baseDetectionFps = this.quality.handDetectionFps;
+    this.surprise = new SurpriseController(this.fsm, this.audio, () => this.quality.reducedMotion);
+    this.surprise.setSound(localStorage.getItem('xmas-muted') === '1', this.audio.volumes.music);
     this.live.perf = this.scene.perf.snapshot;
     this.pointer = new PointerGestureInput(this.scene.renderer.domElement);
     const muted = localStorage.getItem('xmas-muted') === '1';
@@ -122,8 +136,8 @@ export class Experience {
       pose: 'none',
       gesture: '',
       recognized: null,
-      giftStep: 'close',
       muted,
+      framing: null,
       previewOn: false,
       quality: this.quality.tier,
       debug: new URLSearchParams(location.search).get('debug') === '1',
@@ -141,6 +155,24 @@ export class Experience {
     );
     this.tracking.onFailure = (err) => this.fallbackToPointer(err);
     this.tracking.onStatus = (st) => this.ui.set({ cameraStatus: st === 'stalled' ? 'stalled' : 'live' });
+    this.gift = new Store<GiftConfig>(initialGift());
+    // Audio may only start after a user gesture: the first tap / key anywhere unlocks it.
+    const unlock = () => {
+      if (!this.audio.started && !this.ui.get().muted) void this.audio.start(false);
+    };
+    window.addEventListener('pointerdown', unlock, { once: true, capture: true });
+    window.addEventListener('keydown', unlock, { once: true, capture: true });
+    // Opening: the pointer gives a gentle parallax (the hand does this once tracking runs).
+    const onMove = (e: PointerEvent) => {
+      if (this.fsm.state !== 'IDLE') return;
+      this.scene.setParallax((e.clientX / window.innerWidth - 0.5) * 2, (e.clientY / window.innerHeight - 0.5) * 2);
+    };
+    window.addEventListener('pointermove', onMove, { passive: true });
+    this.disposers.push(
+      () => window.removeEventListener('pointerdown', unlock, { capture: true }),
+      () => window.removeEventListener('keydown', unlock, { capture: true }),
+      () => window.removeEventListener('pointermove', onMove),
+    );
     (window as unknown as { __xmasPerf?: () => PerfSnapshot }).__xmasPerf = () => ({ ...this.scene.perf.snapshot });
     // ?debug=1 exposes the engine for console inspection and automated browser checks
     if (this.ui.get().debug) (window as unknown as { __xmas?: Experience }).__xmas = this;
@@ -177,6 +209,27 @@ export class Experience {
       this.fallbackToPointer(err);
       this.fsm.dispatch('CAMERA_UNAVAILABLE');
     }
+  }
+
+  /** Start without the camera (the user chose touch / mouse): the whole story works with the pointer. */
+  startWithoutCamera() {
+    if (!this.fsm.dispatch('START')) return;
+    void this.audio.start(this.ui.get().muted);
+    this.ui.set({ cameraStatus: 'off', cameraError: null, inputMode: 'pointer', previewOn: false, handPresent: false });
+    this.fsm.dispatch('CAMERA_UNAVAILABLE');
+  }
+
+  /** Updates the card text (and keeps it on this device only). */
+  setGiftText(t: GiftText) {
+    this.gift.set({ ...t, source: 'local' });
+    saveLocalGift(t);
+  }
+
+  /** Sets or clears the local photo; the previous object URL is released. */
+  setGiftPhoto(url: string | null) {
+    const prev = this.gift.get().photo;
+    if (prev && prev !== url) URL.revokeObjectURL(prev);
+    this.gift.set({ photo: url });
   }
 
   private fallbackToPointer(err: CameraError) {
@@ -229,6 +282,13 @@ export class Experience {
     this.ui.set({ muted });
     if (!this.audio.started && !muted) void this.audio.start(false);
     this.audio.setMuted(muted);
+    this.surprise.setSound(muted, this.audio.volumes.music);
+  }
+
+  /** Independent music / effects volume (0..1), remembered on this device. */
+  setVolume(kind: 'music' | 'sfx', v: number) {
+    this.audio.setVolumes({ [kind]: clamp(v) });
+    this.surprise.setSound(this.ui.get().muted, this.audio.volumes.music);
   }
 
   togglePreview() {
@@ -241,6 +301,8 @@ export class Experience {
     this.stageTime = 0;
     this.ui.set({ phase: to });
     this.scene.setState(to);
+    this.scene.setBackdrop(isSurprise(to));
+    this.audio.setStage(to);
     switch (to) {
       case 'IDLE':
       case 'READY':
@@ -281,20 +343,16 @@ export class Experience {
         this.audio.giftReveal();
         break;
       case 'WAITING_FOR_GIFT_OPEN':
-        this.giftArmed = false;
-        this.ui.set({ giftStep: 'close' });
+        this.giftHold.reset();
         break;
       case 'OPENING_GIFT':
-        this.giftTension = 0;
-        this.scene.gift.setTension(0);
+        this.live.giftHold = 0;
+        this.scene.cam.setCharge(0);
         this.scene.openGift();
         this.audio.giftOpen();
-        this.toast('Unwrapping your gift!');
-        break;
-      case 'COMPLETED':
-        this.audio.sparkle(8);
         break;
     }
+    this.surprise.enter(to, from);
   }
 
   private resetStory() {
@@ -319,7 +377,7 @@ export class Experience {
 
   private onGesture(e: GestureEvent, source: 'hand' | 'pointer') {
     if (source === 'pointer' && e !== 'fist') this.lastPointerUse = performance.now();
-    const ev = gestureToEvent(this.fsm.state, e, this.fsm.timeInState, this.giftArmed);
+    const ev = gestureToEvent(this.fsm.state, e, this.fsm.timeInState, source);
     if (ev) this.fsm.dispatch(ev);
   }
 
@@ -387,6 +445,7 @@ export class Experience {
     const circle = usePointer ? this.pointer.circleState : snap.circle;
     if (this.fsm.state === 'WAITING_FOR_CLOCKWISE_ROTATION') {
       this.live.rotation = rot;
+      this.audio.circleProgress(rot);
       this.live.rotationDir = circle.direction;
       this.live.rotationAcceptedAt = circle.lastAcceptedAt;
       this.live.rotationTracking = circle.tracking || this.pointer.held;
@@ -400,6 +459,14 @@ export class Experience {
       this.scene.setSwirl(this.spin);
     }
 
+    // ---- golden light trail follows the palm (or the pointer) while the circle is drawn ----
+    if (this.fsm.state === 'WAITING_FOR_CLOCKWISE_ROTATION' || (this.fsm.state === 'FORMING_MESSAGE' && this.stageTime < 0.8)) {
+      if (this.pointer.held) this.scene.setTrailPoint(this.pointer.screen.x, this.pointer.screen.y);
+      else if (frame && snap.handPresent && snap.palm && (snap.pose === 'open' || snap.circle.tracking)) this.scene.setTrailPoint(snap.palm.x, snap.palm.y);
+      else if (!snap.handPresent || (frame && snap.pose !== 'open' && !snap.circle.tracking)) this.scene.setTrailPoint(null);
+    } else if (this.trailActive) this.scene.setTrailPoint(null);
+    this.trailActive = this.fsm.state === 'WAITING_FOR_CLOCKWISE_ROTATION' || this.fsm.state === 'FORMING_MESSAGE';
+
     // ---- typography formation finishes after the gesture ----
     if (this.fsm.state === 'FORMING_MESSAGE') {
       this.formation = clamp(this.formation + dt * this.finishRate);
@@ -408,10 +475,12 @@ export class Experience {
       this.scene.setSwirl(this.spin);
       if (this.formation >= 1 && this.stageTime > 0.5) this.fsm.dispatch('FORMATION_COMPLETE');
     }
-    // dim falling snow while the greeting is on screen so the letters stay readable
-    const textStage = this.fsm.state === 'FORMING_MESSAGE' || this.fsm.state === 'WAITING_FOR_UPWARD_SWIPE';
-    this.snowLevel += ((textStage ? 0.4 : 1) - this.snowLevel) * Math.min(1, dt * 1.5);
-    this.scene.snow.setIntensity(this.snowLevel);
+    // thin and dim the snowfall while the greeting forms and is read (readability + frame time)
+    const textStage = this.fsm.state === 'WAITING_FOR_CLOCKWISE_ROTATION' || this.fsm.state === 'FORMING_MESSAGE' || this.fsm.state === 'WAITING_FOR_UPWARD_SWIPE';
+    const goal = textStage ? (this.fsm.state === 'WAITING_FOR_CLOCKWISE_ROTATION' ? 0.5 : 1) : 0;
+    const next = this.snowReadability + (goal - this.snowReadability) * Math.min(1, dt * 1.5);
+    if (Math.abs(next - this.snowReadability) > 1e-3) this.scene.snow.setReadability(next);
+    this.snowReadability = next;
     this.live.formation = this.formation;
     this.live.swipe = snap.swipeProgress;
 
@@ -426,26 +495,41 @@ export class Experience {
       }
     }
 
-    // ---- unwrap: close the hand (arms it), then open it ----
+    // ---- unwrap: hold a still open palm (a tap is routed in onGesture) ----
     if (this.fsm.state === 'WAITING_FOR_GIFT_OPEN') {
-      if (fistHeld && this.fsm.timeInState > 400 && !this.giftArmed) {
-        this.giftArmed = true;
-        this.ui.set({ giftStep: 'open' });
-        this.audio.sparkle(3);
-      }
-      this.giftTension += ((fistHeld ? 1 : 0) - this.giftTension) * Math.min(1, dt * 4);
-      this.scene.gift.setTension(this.giftTension);
-      this.scene.cam.setCharge(this.giftTension);
+      const open = !this.pointer.held && snap.handPresent && snap.pose === 'open';
+      const prev = this.giftHold.progress;
+      const fire = this.giftHold.update(dt * 1000, this.fsm.timeInState, open, handFresh, snap.palm);
+      const p = this.giftHold.progress;
+      if (prev === 0 && p > 0) this.audio.sparkle(2);
+      this.live.giftHold = p;
+      this.scene.gift.setTension(p);
+      this.scene.cam.setCharge(p * 0.6);
+      if (fire) this.fsm.dispatch('OPEN_GIFT');
     }
     if (this.fsm.state === 'OPENING_GIFT' && this.scene.gift.openProgress(this.scene.time) >= 1) this.fsm.dispatch('GIFT_OPENED');
+    this.surprise.tick(now);
 
     // ---- gesture label for UI feedback (throttled) ----
     if (now - this.lastGestureLabelAt > 120) {
       this.lastGestureLabelAt = now;
       this.ui.set({ gesture: this.gestureLabel(snap.handPresent, snap.pose, fistHeld, rot) });
+      this.updateFraming(now);
       this.live.fps = this.scene.fps;
       this.adaptTracking();
     }
+  }
+
+  /** Framing advice, shown only once it has held for a moment so it never flickers. */
+  private updateFraming(now: number) {
+    const f = this.live.lastFrame;
+    const fresh = this.ui.get().inputMode === 'hand' && f && now - f.time < STALE_FRAME_MS;
+    const hint = fresh ? handFraming(f.raw, f.aspect) : null;
+    if (hint !== this.framingCandidate) {
+      this.framingCandidate = hint;
+      this.framingSince = now;
+    }
+    if (hint !== this.ui.get().framing && now - this.framingSince > (hint ? 600 : 350)) this.ui.set({ framing: hint });
   }
 
   /** Keeps hand tracking responsive without starving rendering on slow devices. */
@@ -459,6 +543,8 @@ export class Experience {
     // Detection runs on the main thread: when frames are slow AND detection is expensive,
     // detect less often (never below 12 Hz, which still tracks a swipe); restore when healthy.
     let fps = this.baseDetectionFps;
+    // the surprise stages are button-driven: keep the camera warm for a replay but barely detect
+    if (isSurprise(this.fsm.state)) fps = 4;
     if (p.fps < 24 && t.detectMs > 12) fps = Math.max(12, this.baseDetectionFps - 6);
     else if (p.fps < 40 && t.detectMs > 20) fps = Math.max(12, this.baseDetectionFps - 4);
     if (fps !== this.tracking.detectionRate) this.tracking.setDetectionFps(fps);
@@ -478,8 +564,10 @@ export class Experience {
 
   dispose() {
     this.disposers.forEach((d) => d());
+    this.setGiftPhoto(null);
     this.tracking.stop();
     this.pointer.dispose();
+    this.surprise.dispose();
     this.audio.dispose();
     this.scene.dispose();
   }
