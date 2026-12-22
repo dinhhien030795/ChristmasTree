@@ -245,7 +245,9 @@
   color: var(--champagne-hi);
 }
 .parchment-title {
-  margin: 0 0 14px;
+  /* gradient text is painted only inside the box: give the script's tall swashes room, keep the layout */
+  padding: 0.35em 0.3em 0.3em;
+  margin: -0.35em -0.3em calc(14px - 0.3em);
   font-family: var(--script);
   font-weight: 400;
   font-size: clamp(38px, 7vw, 48px);

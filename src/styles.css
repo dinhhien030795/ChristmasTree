@@ -133,6 +133,8 @@ body,
   display: inline-block;
 }
 .opening-title .name {
+  padding: 0.15em 0.12em;
+  margin: -0.15em -0.12em;
   font-style: italic;
   background: linear-gradient(180deg, #fff3d6 0%, #f3d395 60%, #d9ac5c 100%);
   -webkit-background-clip: text;
@@ -838,7 +840,9 @@ body,
   min-width: 0;
 }
 .card-eyebrow {
-  margin: 0 0 6px;
+  /* gradient text is painted only inside the box: give the script's tall swashes room, keep the layout */
+  padding: 0.35em 0.3em 0.3em;
+  margin: -0.35em -0.3em calc(6px - 0.3em);
   font-family: var(--script);
   font-size: clamp(34px, 5vw, 44px);
   line-height: 1;
